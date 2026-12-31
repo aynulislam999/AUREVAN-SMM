@@ -1,0 +1,45 @@
+:root{--bg:#060b16;--surface:#0d1628;--surface2:#131f36;--line:#22304c;--text:#e6ecf5;--muted:#93a1b8;--accent:#22d3ee;--on-accent:#04121a;--gold:#d8b25a;--bad:#f87171;--good:#4ade80;color-scheme:dark}
+:root[data-theme=light]{--bg:#f3f5f9;--surface:#fff;--surface2:#eef1f6;--line:#d8dee9;--text:#0d1628;--muted:#56637a;--accent:#0e7490;--on-accent:#fff;--gold:#8a6a1c;--bad:#b91c1c;--good:#15803d;color-scheme:light}
+@media (prefers-color-scheme:light){:root[data-theme=system]{--bg:#f3f5f9;--surface:#fff;--surface2:#eef1f6;--line:#d8dee9;--text:#0d1628;--muted:#56637a;--accent:#0e7490;--on-accent:#fff;--gold:#8a6a1c;--bad:#b91c1c;--good:#15803d;color-scheme:light}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+h1,h2,h3{font-weight:600;letter-spacing:.01em;margin:0 0 8px}
+.muted{color:var(--muted)}.error{color:var(--bad);min-height:1.5em;margin:0}
+input,select,textarea,button{font:inherit;color:inherit;background:var(--surface2);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+textarea{width:100%;min-height:90px}
+button{cursor:pointer;transition:border-color .15s,opacity .15s}button:hover{border-color:var(--accent)}button:disabled{opacity:.5}
+button.primary{background:var(--accent);color:var(--on-accent);border-color:transparent;font-weight:600}
+button.danger{color:var(--bad)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+label{display:flex;flex-direction:column;gap:4px;color:var(--muted);text-align:left}
+label.check{flex-direction:row;align-items:center;gap:8px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:18px}
+.login{min-height:100vh;display:grid;place-items:center;padding:16px}
+.login form{width:min(360px,100%);display:flex;flex-direction:column;gap:12px;text-align:center}.login img{margin:0 auto}
+#app{display:grid;grid-template-columns:230px 1fr;min-height:100vh}
+aside{background:var(--surface);border-right:1px solid var(--line);padding:16px}
+.brand{display:flex;gap:10px;align-items:center;margin-bottom:18px;color:var(--gold)}
+nav{display:flex;flex-direction:column;gap:2px}
+nav a{color:var(--muted);text-decoration:none;padding:8px 10px;border-radius:8px}
+nav a:hover{background:var(--surface2)}nav a.active{background:var(--surface2);color:var(--accent)}
+main{min-width:0;padding:0 24px 40px}
+header{display:flex;gap:10px;align-items:center;padding:14px 0}header h2{flex:1;margin:0}
+#menu{display:none}
+#view{display:flex;flex-direction:column;gap:16px}
+.stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+.stat b{display:block;font-size:22px}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
+.table{overflow-x:auto;background:var(--surface);border:1px solid var(--line);border-radius:14px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:500}tr:last-child td{border-bottom:0}td{overflow-wrap:anywhere;max-width:320px}
+td .toolbar{flex-wrap:nowrap}
+.empty{padding:28px;text-align:center;color:var(--muted)}
+.chart{width:100%;height:160px}.chart rect{fill:var(--accent)}
+dialog{background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:14px;width:min(760px,94vw);max-height:90vh;padding:20px}
+dialog::backdrop{background:rgba(0,0,0,.6)}
+form.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;align-items:end}
+form.grid .wide{grid-column:1/-1}
+#toast{position:fixed;bottom:16px;right:16px;background:var(--surface2);border:1px solid var(--accent);border-radius:10px;padding:10px 14px;display:none;max-width:90vw}
+#toast.show{display:block}#toast.bad{border-color:var(--bad)}
+@media (max-width:800px){#app{grid-template-columns:1fr}aside{position:fixed;inset:0 auto 0 0;width:240px;z-index:5;transform:translateX(-100%);transition:transform .2s;overflow-y:auto}aside.open{transform:none}#menu{display:block}main{padding:0 12px 30px}header{flex-wrap:wrap}}
+.secret { word-break: break-all; font-family: monospace; }

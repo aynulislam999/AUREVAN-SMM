@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AUREVAN SMM Admin</title>
+  <link rel="icon" href="assets/aurevan-logo.png">
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body>
+  <div id="login" class="login" hidden>
+    <form id="login-form" class="card">
+      <img src="assets/aurevan-logo.png" alt="" width="64" height="64">
+      <h1>AUREVAN SMM</h1>
+      <p class="muted">Administrator sign in</p>
+      <label>Email<input name="email" type="email" autocomplete="username" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <p id="login-error" class="error" role="alert"></p>
+      <button class="primary">Sign in</button>
+    </form>
+  </div>
+  <div id="app" hidden>
+    <aside id="side">
+      <div class="brand"><img src="assets/aurevan-logo.png" alt="" width="32" height="32"><strong>AUREVAN SMM</strong></div>
+      <nav id="nav"></nav>
+    </aside>
+    <main>
+      <header>
+        <button id="menu" aria-label="Menu">☰</button>
+        <h2 id="title"></h2>
+        <select id="theme" aria-label="Theme">
+          <option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option>
+        </select>
+        <button id="logout">Sign out</button>
+      </header>
+      <section id="view"></section>
+    </main>
+  </div>
+  <dialog id="modal"><div id="modal-body"></div></dialog>
+  <div id="toast" role="status"></div>
+  <script src="config.js"></script>
+  <script src="admin.js"></script>
+</body>
+</html>
