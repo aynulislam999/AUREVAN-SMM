@@ -1,0 +1,59 @@
+name: CI
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: aurevan_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r backend/requirements.txt pytest
+      - run: python -m pytest -q
+        working-directory: backend
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:ci-only@localhost:5432/aurevan_test
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node --check web/app.js && node --check admin/admin.js
+
+  docker:
+    # Builds the same image Railway builds and checks that it starts and serves.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: aurevan
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t aurevan .
+      - name: Start and check
+        run: |
+          docker run -d --name app --network host -e PORT=8080 \
+            -e DATABASE_URL=postgresql://postgres:ci-only@localhost:5432/aurevan \
+            -e JWT_SECRET=ci-only-0000000000000000000000000000 aurevan
+          for i in $(seq 30); do curl -fs localhost:8080/health && break; sleep 2; done
+          for path in /health / /app.js /admin/ /api/v1/config; do curl -fsS -o /dev/null "localhost:8080$path"; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/api/admin/dashboard)" = 401
+      - if: failure()
+        run: docker logs app
