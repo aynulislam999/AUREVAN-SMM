@@ -1,0 +1,613 @@
+'use strict';
+/* AUREVAN SMM customer app: browser and Telegram Mini App. Text is only ever inserted as text. */
+const $ = s => document.querySelector(s);
+const tg = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData ? window.Telegram.WebApp : null;
+// Sessions are kept apart per Telegram account. This ID only names a storage slot; the server never trusts it.
+const slot = tg && tg.initDataUnsafe && tg.initDataUnsafe.user ? 'tg' + tg.initDataUnsafe.user.id + ':' : '';
+
+const memory = {};
+const store = {
+  get(k) { try { return localStorage.getItem(slot + k) ?? ''; } catch { return memory[k] || ''; } },
+  set(k, v) { memory[k] = v; try { v ? localStorage.setItem(slot + k, v) : localStorage.removeItem(slot + k); } catch { /* private mode */ } },
+};
+
+class ApiError extends Error {
+  constructor(code, message, status) { super(message); this.code = code; this.status = status; }
+}
+
+/* ---------- API ---------- */
+let refreshing = null;
+function setSession(t) { store.set('access', t.access_token); store.set('refresh', t.refresh_token); store.set('signedOut', ''); }
+function clearSession() { store.set('access', ''); store.set('refresh', ''); }
+
+async function request(path, { json, form, key, token } = {}) {
+  const headers = {};
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (key) headers['Idempotency-Key'] = key;
+  if (json !== undefined) headers['Content-Type'] = 'application/json';
+  const body = json !== undefined ? JSON.stringify(json) : form;
+  try {
+    return await fetch('/api/v1' + path, { method: body === undefined ? 'GET' : 'POST', headers, body });
+  } catch { throw new ApiError('network', 'No connection. Check your internet and try again.', 0); }
+}
+
+async function refresh(stale) {
+  const run = async () => {
+    if (store.get('access') !== stale) return; // Another tab already refreshed.
+    const res = await request('/auth/refresh', { json: { refresh_token: store.get('refresh') } });
+    if (res.ok) setSession(await res.json());
+    else if (res.status === 401) clearSession();
+    else throw new ApiError('server', 'Could not renew your session. Try again.', res.status);
+  };
+  // Refresh tokens are single use: one refresh at a time, across tabs where supported.
+  refreshing = refreshing || (navigator.locks ? navigator.locks.request(slot + 'refresh', run) : run()).finally(() => { refreshing = null; });
+  return refreshing;
+}
+
+async function api(path, options = {}) {
+  const open = path.startsWith('/auth/') && path !== '/auth/logout';
+  const token = open ? '' : store.get('access');
+  let res = await request(path, { ...options, token });
+  if (res.status === 401 && !open) {
+    await refresh(token);
+    if (store.get('access')) res = await request(path, { ...options, token: store.get('access') });
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401 && !open) { clearSession(); render(); }
+    throw new ApiError(data.error?.code || 'server', data.error?.message || 'Something went wrong. Please try again.', res.status);
+  }
+  return data;
+}
+const post = (path, json = {}, key) => api(path, { json, key });
+
+/* ---------- DOM ---------- */
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, '');
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  el.append(...children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false && c !== ''));
+  return el;
+}
+const card = (...c) => h('div', { class: 'card' }, ...c);
+const linkCard = (href, ...c) => h('a', { class: 'card', href }, ...c);
+const muted = t => h('p', { class: 'muted' }, t);
+const title = t => h('h3', {}, t);
+const line = (a, b) => h('div', { class: 'line' }, h('span', {}, a), h('b', {}, String(b)));
+const errorText = t => h('p', { class: 'error' }, t);
+const empty = t => h('p', { class: 'muted center' }, t);
+function usd(v) {
+  if (v === null || v === undefined || v === '' || isNaN(Number(v))) return '—';
+  const n = Number(v), fixed = Math.abs(n).toFixed(6).replace(/(\.\d\d\d*?)0+$/, '$1');
+  return (n < 0 ? '-$' : '$') + fixed;
+}
+const date = v => v ? new Date(v).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+const uuid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+
+function field(label, props = {}) {
+  const input = h(props.type === 'textarea' ? 'textarea' : 'input', props.type === 'textarea' ? { rows: 4, ...props, type: null } : props);
+  if (props.value != null) input.value = props.value;
+  return { input, el: h('label', {}, label, input), get value() { return input.value.trim(); }, set value(v) { input.value = v; } };
+}
+
+/** A button that runs one async action at a time and shows its error underneath. */
+function action(label, fn, cls) {
+  const message = h('p', { class: 'error', hidden: true });
+  const button = h('button', { type: 'button', class: cls }, label);
+  button.addEventListener('click', async () => {
+    button.disabled = true; message.hidden = true;
+    try { await fn(); } catch (e) {
+      message.textContent = e instanceof ApiError ? e.message : 'Something went wrong. Please try again.';
+      message.hidden = false;
+      if (!(e instanceof ApiError)) console.error(e);
+    } finally { button.disabled = false; }
+  });
+  return h('div', { class: 'stack' }, button, message);
+}
+
+/** Loads one resource with loading, error and retry states. */
+function load(path, render) {
+  const box = h('div', { class: 'stack' }, empty('Loading…'));
+  const run = async () => {
+    try {
+      const data = await api(path);
+      box.replaceChildren(...[render(data, run)].flat(Infinity).filter(Boolean));
+    } catch (e) { box.replaceChildren(errorText(e.message), h('button', { class: 'secondary', onclick: run }, 'Retry')); }
+  };
+  run();
+  return box;
+}
+
+/** A paginated list with "Load more". `path` may be a function so that filters can change it. */
+function paged(path, emptyText, row) {
+  const rows = h('div', { class: 'stack' }), foot = h('div', { class: 'stack' });
+  let page = 1, generation = 0;
+  async function fetchPage() {
+    const mine = ++generation, base = typeof path === 'function' ? path() : path;
+    foot.replaceChildren(empty('Loading…'));
+    try {
+      const { items } = await api(`${base}${base.includes('?') ? '&' : '?'}page=${page}&limit=20`);
+      if (mine !== generation) return;
+      if (page === 1) rows.replaceChildren();
+      rows.append(...items.map(row));
+      foot.replaceChildren(...(page === 1 && !items.length ? [empty(emptyText)] : items.length === 20 ? [h('button', { class: 'secondary', onclick: () => { page++; fetchPage(); } }, 'Load more')] : []));
+    } catch (e) { if (mine === generation) foot.replaceChildren(errorText(e.message), h('button', { class: 'secondary', onclick: fetchPage }, 'Retry')); }
+  }
+  fetchPage();
+  return { el: h('div', { class: 'stack' }, rows, foot), reload() { page = 1; rows.replaceChildren(); fetchPage(); } };
+}
+
+function chips(options, selected, onSelect) {
+  const box = h('div', { class: 'chips' });
+  const draw = value => box.replaceChildren(...options.map(([v, label]) =>
+    h('button', { type: 'button', class: 'chip' + (v === value ? ' on' : ''), onclick: () => { draw(v); onSelect(v); } }, label)));
+  draw(selected);
+  return box;
+}
+
+function dialog(...content) {
+  const d = $('#dialog');
+  d.replaceChildren(h('div', { class: 'stack' }, ...content));
+  if (!d.open) d.showModal();
+}
+const closeDialog = () => $('#dialog').close();
+
+async function copy(value, button) {
+  try { await navigator.clipboard.writeText(value); } catch {
+    const t = h('textarea', {}); t.value = value; document.body.append(t); t.select(); document.execCommand('copy'); t.remove();
+  }
+  button.textContent = 'Copied';
+}
+const copyButton = (label, value) => h('button', { type: 'button', class: 'secondary', onclick: e => copy(value, e.target) }, label);
+
+/* ---------- Theme ---------- */
+function applyTheme() {
+  const mode = store.get('theme') || 'dark';
+  const system = tg ? tg.colorScheme : (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  document.documentElement.dataset.theme = mode === 'system' ? system : mode;
+}
+
+/* ---------- Auth ---------- */
+let authMode = 'login', authNote = '', authEmail = '';
+const refCode = (new URLSearchParams(location.search).get('ref') || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 20);
+if (refCode) authMode = 'register';
+
+function switchAuth(mode, note = '') { authMode = mode; authNote = note; render(); }
+
+function deviceId() {
+  if (!store.get('device')) store.set('device', uuid());
+  return store.get('device');
+}
+
+async function signedIn(tokens) {
+  setSession(tokens);
+  authNote = '';
+  location.hash = '#home';
+  render();
+}
+
+function authScreen() {
+  const name = field('Name', { maxlength: 80, autocomplete: 'name' });
+  const email = field('Email', { type: 'email', autocomplete: 'email', value: authEmail });
+  const code = field('8-digit code', { inputmode: 'numeric', maxlength: 8 });
+  const password = field(authMode === 'reset' ? 'New password' : 'Password', { type: 'password', autocomplete: authMode === 'login' ? 'current-password' : 'new-password' });
+  const referral = field('Referral code (optional)', { maxlength: 20, value: refCode });
+  const heading = { login: 'Sign in', register: 'Create your account', forgot: 'Forgot password', reset: 'Set a new password', verify: 'Verify your email' }[authMode];
+  const submitLabel = { login: 'Sign in', register: 'Create account', forgot: 'Send code', reset: 'Save password', verify: 'Verify' }[authMode];
+
+  async function submit() {
+    authEmail = email.value;
+    const mail = email.value;
+    if (authMode === 'login') {
+      try { await signedIn(await post('/auth/login', { email: mail, password: password.input.value })); } catch (e) {
+        if (e.code !== 'unverified') throw e;
+        await post('/auth/resend-verification', { email: mail });
+        switchAuth('verify', 'We sent a verification code to your email.');
+      }
+    } else if (authMode === 'register') {
+      const r = await post('/auth/register', { name: name.value, email: mail, password: password.input.value, referral_code: referral.value, device_id: deviceId() });
+      if (r.verification_required) switchAuth('verify', 'We sent a verification code to your email.');
+      else await signedIn(r);
+    } else if (authMode === 'forgot') {
+      await post('/auth/forgot-password', { email: mail });
+      switchAuth('reset', 'If that account exists, a code has been sent.');
+    } else if (authMode === 'reset') {
+      await post('/auth/reset-password', { email: mail, code: code.value, password: password.input.value });
+      switchAuth('login', 'Password changed. Sign in with the new password.');
+    } else await signedIn(await post('/auth/verify-email', { email: mail, code: code.value }));
+  }
+
+  const button = action(submitLabel, submit);
+  const form = h('form', { class: 'auth', onsubmit: e => { e.preventDefault(); button.querySelector('button').click(); } },
+    h('img', { src: 'aurevan-logo.png', alt: 'AUREVAN SMM', class: 'logo mid' }),
+    h('h2', {}, heading),
+    authNote && h('p', { class: 'note' }, authNote),
+    authMode === 'register' && name.el,
+    email.el,
+    ['reset', 'verify'].includes(authMode) && code.el,
+    ['login', 'register', 'reset'].includes(authMode) && password.el,
+    authMode === 'register' && referral.el,
+    button,
+    h('input', { type: 'submit', hidden: true }),
+    authMode === 'login'
+      ? [h('button', { type: 'button', class: 'secondary', onclick: () => switchAuth('forgot') }, 'Forgot password?'),
+         h('button', { type: 'button', class: 'secondary', onclick: () => switchAuth('register') }, 'Create an account')]
+      : h('button', { type: 'button', class: 'secondary', onclick: () => switchAuth('login') }, 'Back to sign in'));
+  return form;
+}
+
+function onboarding() {
+  const pages = [
+    ['Welcome to AUREVAN SMM', 'Browse social media marketing services and see the price before you order.'],
+    ['Track every order', 'Follow status, request refills and cancellations where a service supports them.'],
+    ['Add funds with USDT', 'Deposit USDT on BNB Smart Chain (BEP20). Payments are verified on the blockchain.'],
+  ];
+  let i = 0;
+  const box = h('div', { class: 'center' });
+  const done = () => { store.set('onboarded', '1'); render(); };
+  const draw = () => box.replaceChildren(h('img', { src: 'aurevan-logo.png', alt: 'AUREVAN SMM', class: 'logo big' }), h('h2', {}, pages[i][0]), muted(pages[i][1]),
+    h('button', { onclick: () => { if (i === pages.length - 1) done(); else { i++; draw(); } } }, i === pages.length - 1 ? 'Get started' : 'Next'),
+    h('button', { class: 'secondary', onclick: done }, 'Skip'));
+  draw();
+  return box;
+}
+
+/* ---------- Screens ---------- */
+let config = {};
+
+const orderRow = o => linkCard('#order/' + o.id,
+  h('div', { class: 'line' }, h('span', { class: 'muted' }, `#${o.id} · ${date(o.created_at)}`), h('span', { class: 'note' }, o.status)),
+  title(o.service_name), muted(o.target), line('Quantity ' + o.quantity, usd(o.charge)));
+const serviceRow = s => linkCard('#service/' + s.id, muted(s.category), title(s.name), line(`${usd(s.price_per_1000)} per 1000`, `${s.min}–${s.max}`));
+
+function telegramPrompt() {
+  return load('/profile', (p, reload) => p.telegram_linked ? [] : card(title('Link this Telegram account'),
+    muted('Sign in automatically next time and receive order updates as bot messages.'),
+    action('Link Telegram', async () => {
+      await post('/telegram/link', { init_data: tg.initData });
+      if (tg.isVersionAtLeast && tg.isVersionAtLeast('6.9')) tg.requestWriteAccess();
+      await reload();
+    })));
+}
+
+const screens = {
+  home: ['AUREVAN SMM', () => [
+    h('img', { src: 'aurevan-logo.png', alt: 'AUREVAN SMM', class: 'logo mid' }),
+    tg && config.telegram_enabled && telegramPrompt(),
+    load('/dashboard', d => [
+      card(muted('Available balance'), h('div', { class: 'money' }, usd(d.balance))),
+      h('div', { class: 'stats' }, [['Total', d.total_orders], ['Done', d.completed], ['Pending', d.pending], ['Active', d.processing]].map(([k, v]) => card(title(String(v)), muted(k)))),
+      h('div', { class: 'chips' }, [['funds', 'Add funds'], ['new', 'New order'], ['support', 'Support'], ['notifications', `Notifications (${d.unread_notifications})`]].map(([to, t]) => h('a', { class: 'chip', href: '#' + to }, t))),
+      d.announcements.map(a => card(muted(a.kind[0].toUpperCase() + a.kind.slice(1)), title(a.title), h('p', {}, a.body))),
+      title('Recent orders'), d.recent_orders.length ? d.recent_orders.map(orderRow) : empty('You have no orders yet.'),
+      title('Popular services'), d.popular_services.length ? d.popular_services.map(serviceRow) : empty('Services will appear here soon.'),
+    ]),
+  ]],
+
+  services: ['Services', () => {
+    let q = '', category = '', filter = '', timer;
+    const list = paged(() => `/services?q=${encodeURIComponent(q)}${category && '&category_id=' + category}${filter && `&${filter}=true`}`, 'No services match your search.', serviceRow);
+    const search = field('Search services', { type: 'search', oninput: () => { clearTimeout(timer); timer = setTimeout(() => { q = search.value; list.reload(); }, 350); } });
+    return [search.el,
+      load('/categories', d => chips([['', 'All'], ...d.items.map(c => [String(c.id), c.name])], category, v => { category = v; list.reload(); })),
+      chips([['', 'Any'], ['refill', 'Refill'], ['cancel', 'Cancel']], '', v => { filter = v; list.reload(); }), list.el];
+  }],
+
+  service: ['Service', id => load('/services/' + id, s => [
+    muted(s.category), h('h2', {}, s.name),
+    card(line('Price per 1000', usd(s.price_per_1000)), line('Minimum', s.min), line('Maximum', s.max), line('Refill', s.refill ? 'Eligible' : 'Not available'), line('Cancellation', s.cancel ? 'Eligible' : 'Not available')),
+    s.description && card(title('Description'), h('p', {}, s.description)),
+    s.delivery_info && card(title('Delivery'), h('p', {}, s.delivery_info)),
+    h('a', { class: 'button', href: '#new/' + id }, 'Order this service'),
+  ])],
+
+  new: ['New order', id => {
+    if (id) return load('/services/' + id, orderForm);
+    let q = '', timer;
+    const list = paged(() => '/services?q=' + encodeURIComponent(q), 'No services are available yet.', s => linkCard('#new/' + s.id, muted(s.category), title(s.name), muted(`${usd(s.price_per_1000)} per 1000`)));
+    const search = field('Search', { type: 'search', oninput: () => { clearTimeout(timer); timer = setTimeout(() => { q = search.value; list.reload(); }, 350); } });
+    return [title('Choose a service'), search.el, list.el];
+  }],
+
+  orders: ['My orders', () => {
+    let q = '', status = '', timer;
+    const list = paged(() => `/orders?q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}`, 'No orders found.', orderRow);
+    const search = field('Search by ID, service or link', { type: 'search', oninput: () => { clearTimeout(timer); timer = setTimeout(() => { q = search.value; list.reload(); }, 350); } });
+    return [search.el, chips([['', 'All'], ...['Pending', 'Processing', 'In Progress', 'Completed', 'Partial', 'Canceled', 'Failed'].map(s => [s, s])], '', v => { status = v; list.reload(); }),
+      h('button', { class: 'secondary', onclick: () => list.reload() }, 'Refresh'), list.el];
+  }],
+
+  order: ['Order', id => load('/orders/' + id, (o, reload) => {
+    const act = (label, kind) => action(label, async () => { await post(`/orders/${id}/${kind}`); await reload(); }, 'secondary');
+    return [
+      card(title(o.service_name), muted(o.target), line('Order ID', '#' + id), line('Status', o.status), line('Quantity', o.quantity), line('Amount', usd(o.charge)),
+        Number(o.refunded) > 0 && line('Refunded', usd(o.refunded)), o.start_count !== null && o.start_count !== '' && line('Start count', o.start_count),
+        o.remains !== null && o.remains !== '' && line('Remaining', o.remains), line('Created', date(o.created_at)), o.cancel_status && line('Cancellation request', o.cancel_status)),
+      act('Refresh status', 'refresh'), o.can_refill && act('Request refill', 'refill'), o.can_cancel && act('Request cancellation', 'cancel'),
+      o.refills?.length > 0 && card(title('Refill requests'), o.refills.map(r => line(date(r.created_at), r.status))),
+      card(title('Timeline'), o.history.map(x => line(date(x.created_at), x.status))),
+    ];
+  })],
+
+  wallet: ['Wallet', () => load('/wallet', w => [
+    card(muted('Available balance'), h('div', { class: 'money' }, usd(w.balance)), line('Total deposits', usd(w.total_deposits)), line('Total spending', usd(w.total_spending))),
+    h('a', { class: 'button', href: '#funds' }, 'Add funds'),
+    h('a', { class: 'button secondary', href: '#transactions' }, 'Transaction history'),
+    h('a', { class: 'button secondary', href: '#rewards' }, 'Rewards'),
+  ])],
+
+  transactions: ['Transactions', () => paged('/transactions', 'No transactions yet.', t => card(
+    line(t.type.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()), usd(t.amount)), h('p', {}, t.description),
+    muted(`#${t.id} · ${t.status} · ${date(t.created_at)} · balance ${usd(t.balance_after)}`))).el],
+
+  funds: ['Add funds', id => {
+    if (id) return depositDetail(id);
+    const amount = field('Amount in USD', { inputmode: 'decimal' });
+    return [card(title('Deposit USDT (BEP20)'), muted(`BNB Smart Chain only. Minimum ${usd(config.min_deposit)}.`),
+      config.deposits_available === false ? errorText('Deposits are temporarily unavailable.')
+        : [amount.el, action('Continue', async () => { const d = await post('/deposits', { amount: amount.value }); location.hash = '#funds/' + d.id; })]),
+      title('Your deposits'),
+      paged('/deposits', 'No deposits yet.', d => linkCard('#funds/' + d.id, line(`#${d.id}  ${d.pay_amount} USDT`, d.status), muted(date(d.created_at)))).el];
+  }],
+
+  notifications: ['Notifications', () => {
+    const list = paged('/notifications', 'No notifications yet.', n => card(title((n.read ? '' : '● ') + n.title), h('p', {}, n.body), muted(date(n.created_at))));
+    setTimeout(() => { if (location.hash === '#notifications') post('/notifications/read').catch(() => {}); }, 1500);
+    return [list.el];
+  }],
+
+  support: ['Support', () => {
+    let category = 'Other';
+    const subject = field('Subject', { maxlength: 120 }), message = field('How can we help?', { type: 'textarea', maxlength: 2000 });
+    const categories = config.support_categories?.length ? config.support_categories : ['Order', 'Deposit', 'Account', 'Other'];
+    return [card(title('New ticket'), chips(categories.map(c => [c, c]), category, v => { category = v; }), subject.el, message.el,
+      action('Send', async () => { const r = await post('/tickets', { category, subject: subject.value, message: message.value }); location.hash = '#ticket/' + r.id; })),
+      title('Your tickets'),
+      paged('/tickets', 'No tickets yet.', t => linkCard('#ticket/' + t.id, line(t.subject, t.status), muted(`${t.category} · ${date(t.updated_at)}`))).el];
+  }],
+
+  ticket: ['Ticket', id => load('/tickets/' + id, (t, reload) => {
+    const reply = field('Reply', { type: 'textarea', maxlength: 2000 });
+    const file = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,application/pdf' });
+    return [title(t.subject), muted(`${t.category} · ${t.status}`),
+      t.messages.map(m => card(muted(m.from_support ? 'AUREVAN Support' : 'You'), h('p', {}, m.body), muted(date(m.created_at)))),
+      t.attachments.map(a => attachment(a)),
+      t.status !== 'Closed' && [
+        card(h('label', {}, 'Attach screenshot or PDF (2 MB max)', file), action('Upload file', async () => {
+          const f = file.files[0];
+          if (!f) throw new ApiError('invalid', 'Choose a file first');
+          if (f.size > 2 * 1024 * 1024) throw new ApiError('too_large', 'Files must be 2 MB or smaller');
+          const form = new FormData(); form.append('file', f);
+          await api(`/tickets/${id}/attachments`, { form });
+          await reload();
+        }, 'secondary')),
+        reply.el, action('Send reply', async () => { await post(`/tickets/${id}/reply`, { message: reply.value }); await reload(); })]];
+  })],
+
+  profile: ['Profile', () => load('/profile', (p, reload) => {
+    const name = field('Name', { value: p.name, maxlength: 80 });
+    const current = field('Current password', { type: 'password', autocomplete: 'current-password' }), next = field('New password', { type: 'password', autocomplete: 'new-password' });
+    const done = h('p', { class: 'note', hidden: true }, 'Password changed.');
+    return [card(line('Email', p.email), line('Referral code', p.referral_code), name.el, action('Save name', async () => { await post('/profile', { name: name.value }); await reload(); })),
+      [['funds', 'Add funds'], ['transactions', 'Transactions'], ['support', 'Support'], ['referrals', 'Referrals'], ['rewards', 'Rewards'], ['notifications', 'Notifications'], ['settings', 'Settings']]
+        .map(([to, t]) => h('a', { class: 'button secondary', href: '#' + to }, t)),
+      card(title('Change password'), current.el, next.el, action('Change password', async () => {
+        await post('/profile/password', { current_password: current.input.value, new_password: next.input.value });
+        current.value = ''; next.value = ''; done.hidden = false;
+      }), done),
+      action('Sign out', signOut, 'secondary')];
+  })],
+
+  settings: ['Settings', () => [
+    card(title('App theme'), chips([['dark', 'Dark'], ['light', 'Light'], ['system', 'System default']], store.get('theme') || 'dark', v => { store.set('theme', v); applyTheme(); })),
+    load('/profile', (p, reload) => [
+      card(title('Notifications'), muted('Promotional messages. Order and payment updates always appear in the app.'),
+        action(p.notifications_enabled ? 'Turn promotions off' : 'Turn promotions on', async () => { await post('/profile', { notifications_enabled: !p.notifications_enabled }); await reload(); }, 'secondary'),
+        action(p.marketing_email ? 'Turn offer emails off' : 'Turn offer emails on', async () => { await post('/profile', { marketing_email: !p.marketing_email }); await reload(); }, 'secondary')),
+      config.telegram_enabled && card(title('Telegram'), muted(p.telegram_linked ? 'Linked. Order updates are sent to you by the bot.' : 'Not linked. Open this app from our Telegram bot to link it.'),
+        p.telegram_linked && action('Unlink Telegram', async () => { await post('/telegram/unlink'); await reload(); }, 'secondary'),
+        !p.telegram_linked && tg && action('Link Telegram', async () => { await post('/telegram/link', { init_data: tg.initData }); await reload(); })),
+    ]),
+    [['privacy_policy', 'Privacy policy'], ['terms', 'Terms and conditions'], ['about', 'About AUREVAN SMM']].map(([k, t]) => h('a', { class: 'button secondary', href: '#page/' + k }, t)),
+    action('Sign out', signOut, 'secondary'),
+  ]],
+
+  referrals: ['Referrals', () => load('/referrals', r => {
+    const text = `Join me on AUREVAN SMM with code ${r.referral_code} ${r.referral_link || ''}`.trim();
+    return [card(muted('Your code'), h('h2', {}, r.referral_code),
+      muted(r.enabled ? `Earn ${usd(r.reward)} when a friend completes an eligible order.` : 'Referral rewards are not active right now.'),
+      h('button', { onclick: async e => {
+        if (tg) tg.openTelegramLink(`https://t.me/share/url?url=${encodeURIComponent(r.referral_link || location.origin)}&text=${encodeURIComponent(text)}`);
+        else if (navigator.share) navigator.share({ text }).catch(() => {});
+        else await copy(text, e.target);
+      } }, 'Share')),
+      card(line('Friends invited', r.invited), line('Rewards earned', r.rewarded), line('Total earned', usd(r.earned))),
+      r.history.map(x => card(line(date(x.joined_at), x.amount === null ? 'No reward yet' : usd(x.amount))))];
+  })],
+
+  rewards: ['Rewards', () => load('/loyalty', (l, reload) => {
+    let requestId = uuid();
+    const points = field('Points to redeem', { inputmode: 'numeric', oninput: () => { requestId = uuid(); } });
+    return [card(muted('Reward points'), h('div', { class: 'money' }, String(l.points)), l.tier && line('Tier', l.tier)),
+      l.enabled ? card(muted(`${l.points_per_usd_redeem} points = $1. Minimum ${l.min_redeem} points.`), points.el,
+        action('Redeem to wallet', async () => { await post('/loyalty/redeem', { points: points.value, request_id: requestId }); await reload(); }))
+        : muted('The rewards programme is not active right now.'),
+      l.history.map(x => card(line(x.description, x.points), muted(date(x.created_at))))];
+  })],
+
+  page: ['Information', key => [h('p', {}, (['privacy_policy', 'terms', 'about'].includes(key) && config[key]) || 'This information has not been published yet.')]],
+};
+
+function orderForm(service) {
+  const fields = service.fields.map(f => [f.name, field(f.label, { type: f.type === 'textarea' ? 'textarea' : 'text', inputmode: f.type === 'number' ? 'numeric' : null, oninput: () => estimate() })]);
+  const promo = field('Promo code (optional)', { maxlength: 30 });
+  const cost = h('div', { class: 'line', hidden: true });
+  const value = name => fields.find(f => f[0] === name)?.[1].value || '';
+  function estimate() {
+    const total = Number(value('quantity')) * Number(value('runs') || 1);
+    cost.hidden = !total;
+    cost.replaceChildren(h('span', {}, 'Estimated cost'), h('b', {}, usd(total * Number(service.price_per_1000) / 1000)));
+  }
+  const payload = () => {
+    const out = { service_id: service.id };
+    if (promo.value) out.promo_code = promo.value;
+    for (const [name, f] of fields) out[name] = f.value;
+    return out;
+  };
+
+  async function review() {
+    const order = payload();
+    const q = await post('/orders/quote', order);
+    dialog(title('Confirm order'), h('p', {}, service.name), muted(order.link || ''), line('Quantity', order.quantity || ''),
+      order.runs && line('Drip-feed', `${order.runs} runs, every ${order.interval || ''} min`),
+      line('Subtotal', usd(q.subtotal)), line('Discount', usd(q.discount)), line('Total', usd(q.total)), line('Wallet balance', usd(q.balance)),
+      q.sufficient ? action('Place order', () => place(order)) : [errorText('Insufficient balance.'), h('button', { onclick: () => { closeDialog(); location.hash = '#funds'; } }, 'Add funds')],
+      h('button', { class: 'secondary', onclick: closeDialog }, 'Back'));
+  }
+
+  async function place(order) {
+    // The same order keeps the same key until the server answers, so a retry cannot charge twice.
+    const signature = JSON.stringify(order);
+    const [saved, ...rest] = store.get('pending').split('\n');
+    const key = rest.join('\n') === signature ? saved : uuid();
+    store.set('pending', key + '\n' + signature);
+    let placed;
+    try { placed = await post('/orders', order, key); } catch (e) {
+      if (e.status >= 400 && e.status < 500) store.set('pending', '');
+      throw e;
+    }
+    store.set('pending', '');
+    const failed = placed.status === 'Failed';
+    dialog(title(failed ? 'Order not placed' : 'Order received'),
+      h('p', {}, failed ? 'The order could not be placed. Your payment was returned to your wallet.' : `Order #${placed.id} is ${placed.status.toLowerCase()}.`),
+      h('button', { onclick: () => { closeDialog(); location.hash = '#order/' + placed.id; } }, 'View order'));
+  }
+
+  return [muted(service.category), title(service.name), muted(`${usd(service.price_per_1000)} per 1000 · ${service.min}–${service.max}`),
+    fields.map(f => f[1].el), promo.el, cost, action('Review order', review)];
+}
+
+function qr(rows) {
+  const ns = 'http://www.w3.org/2000/svg', size = rows.length + 8;
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${size} ${size}`); svg.setAttribute('class', 'qr'); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Receiving address QR code');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', rows.map((row, y) => [...row].map((c, x) => c === '1' ? `M${x + 4} ${y + 4}h1v1h-1z` : '').join('')).join(''));
+  svg.append(path);
+  return svg;
+}
+
+function depositDetail(id) {
+  return [h('a', { class: 'button secondary', href: '#funds' }, 'All deposits'), load('/deposits/' + id, (d, reload) => {
+    const hash = field('Transaction hash (0x…)', { autocomplete: 'off', maxlength: 66 });
+    const open = ['Pending', 'Rejected', 'Failed'].includes(d.status);
+    return [card(line('Status', d.status), d.reason && h('p', {}, d.reason), d.status === 'Confirmed' && line('Credited', usd(d.credited_amount))),
+      open && [card(errorText('Send ONLY USDT on BNB Smart Chain (BEP20). Other tokens or networks will be lost.'),
+        title(`Send exactly ${d.pay_amount} USDT`), muted('The address must receive this exact amount. If your exchange deducts a fee, add it on top.'),
+        copyButton('Copy amount', d.pay_amount), load(`/deposits/${id}/qr`, q => qr(q.rows)), h('p', {}, d.receiving_address), copyButton('Copy address', d.receiving_address)),
+        hash.el, action('Verify payment', async () => {
+          if (!/^0x[0-9a-fA-F]{64}$/.test(hash.value)) throw new ApiError('invalid', 'Enter the full transaction hash (66 characters, starting with 0x)');
+          await post(`/deposits/${id}/submit`, { tx_hash: hash.value }); await reload();
+        })],
+      d.status === 'Verifying' && [muted('Verification continues automatically. You can leave this screen; we will notify you.'), h('button', { class: 'secondary', onclick: reload }, 'Check again')]];
+  })];
+}
+
+function attachment(a) {
+  const preview = h('div', { class: 'stack' });
+  return card(muted(`${a.filename} · ${Math.ceil(a.size / 1024)} KB`), action('Download ' + a.filename, async () => {
+    if (tg) {
+      // Telegram's web views cannot save blobs, so they get a short-lived link instead.
+      const url = location.origin + (await api(`/attachments/${a.id}/link`)).path;
+      if (tg.isVersionAtLeast('8.0')) tg.downloadFile({ url, file_name: a.filename });
+      else tg.openLink(url);
+      return;
+    }
+    let res = await request('/attachments/' + a.id, { token: store.get('access') });
+    if (res.status === 401) { await refresh(store.get('access')); res = await request('/attachments/' + a.id, { token: store.get('access') }); }
+    if (!res.ok) throw new ApiError('server', 'Download failed', res.status);
+    const url = URL.createObjectURL(await res.blob());
+    if (a.mime.startsWith('image/')) preview.replaceChildren(h('img', { src: url, alt: a.filename, class: 'preview' }));
+    const link = h('a', { href: url, download: a.filename }); document.body.append(link); link.click(); link.remove();
+  }, 'secondary'), preview);
+}
+
+async function signOut() {
+  try { await post('/auth/logout'); } catch { /* the local session is removed regardless */ }
+  clearSession();
+  store.set('signedOut', '1');
+  authMode = 'login'; authNote = '';
+  location.hash = '';
+  render();
+}
+
+/* ---------- Router ---------- */
+const TABS = ['home', 'services', 'new', 'orders', 'wallet'];
+let booted = false;
+
+function render() {
+  if (!booted) return;
+  if ($('#dialog').open) closeDialog();
+  const view = $('#view');
+  const [name, arg] = location.hash.slice(1).split('/');
+  const chrome = show => { $('#top').hidden = !show; $('#tabs').hidden = true; if (tg) tg.BackButton.hide(); };
+  if (config.maintenance) {
+    chrome(false);
+    view.replaceChildren(h('div', { class: 'center' }, h('img', { src: 'aurevan-logo.png', alt: 'AUREVAN SMM', class: 'logo' }), h('h2', {}, 'Under maintenance'),
+      h('p', {}, config.maintenance_message), h('button', { class: 'secondary', onclick: loadConfig }, 'Check again')));
+    return;
+  }
+  if (!store.get('refresh')) {
+    chrome(false);
+    view.replaceChildren(store.get('onboarded') || refCode ? authScreen() : onboarding());
+    return;
+  }
+  const key = Object.hasOwn(screens, name) ? name : 'home';
+  const [heading, build] = screens[key];
+  const id = key === 'page' ? arg : /^\d{1,15}$/.test(arg || '') ? arg : '';
+  if (['service', 'order', 'ticket'].includes(key) && !id) { location.hash = '#home'; return; }
+  const isTab = TABS.includes(key) && !id;
+  $('#top').hidden = false;
+  $('#title').textContent = heading;
+  $('#back').hidden = isTab || !!tg;
+  $('#tabs').hidden = !isTab;
+  if (tg) { if (isTab) tg.BackButton.hide(); else tg.BackButton.show(); }
+  document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.hash === '#' + key));
+  view.replaceChildren(h('div', { class: 'stack' }, build(id)));
+  window.scrollTo(0, 0);
+}
+
+async function loadConfig() {
+  try {
+    const next = await api('/config');
+    const changed = !!next.maintenance !== !!config.maintenance;
+    config = next;
+    if (changed && booted) render();
+  } catch { /* screens report their own connection errors */ }
+}
+
+async function boot() {
+  // Telegram passes launch data in the URL fragment; the SDK has read it by now.
+  if (location.hash.startsWith('#tgWebApp')) history.replaceState(null, '', location.pathname + location.search);
+  applyTheme();
+  if (tg) { tg.ready(); tg.expand(); tg.BackButton.onClick(() => history.back()); }
+  $('#back').addEventListener('click', () => history.back());
+  $('#dialog').addEventListener('cancel', e => { e.preventDefault(); if (!$('#dialog button:disabled')) closeDialog(); });
+  await Promise.all([loadConfig(), new Promise(r => setTimeout(r, 600))]);
+  if (tg && config.telegram_enabled && !store.get('refresh') && !store.get('signedOut')) {
+    try { setSession(await post('/auth/telegram', { init_data: tg.initData })); store.set('onboarded', '1'); } catch (e) {
+      if (e.code === 'not_linked') authNote = e.message;
+      else authNote = 'Telegram sign-in did not work: ' + e.message;
+    }
+  }
+  booted = true;
+  window.addEventListener('hashchange', render);
+  render();
+  // Picks up maintenance mode while the app is open.
+  setInterval(loadConfig, 60000);
+}
+
+boot();
