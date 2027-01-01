@@ -1,34 +1,33 @@
-# Apply this update to your repository
-These files are complete replacements, based on the `AUREVAN-WEB-GITHUB-SOURCE.zip` delivered earlier.
-If you edited any file listed in `CHANGELOG.md` on GitHub since then, compare before replacing it.
+# Apply this update
+These are complete replacement files relative to `AUREVAN-WEB-GITHUB-SOURCE.zip`. They also contain the previous
+redesign/deposit update, so it works whether or not you applied that one. If you edited any of these files on
+GitHub, compare before replacing.
 
-## Before
-Back up the database: `pg_dump "$DATABASE_URL" -Fc -f before.dump`.
+## 1. Back up
+    pg_dump "$DATABASE_URL" -Fc -f before.dump
 
-## With git (recommended)
-Extract the update ZIP somewhere **outside** your repository, then:
-
+## 2. Copy the files (extract the ZIP outside your repository first)
     cd YOUR-REPO
-    git checkout -b redesign
-    cp -R /path/to/extracted-update/. .
-    git status          # should list only the files in CHANGELOG.md
-    git add -A
-    git commit -m "Redesign, new logo, deposit fixes"
-    git push -u origin redesign
+    git checkout -b platform-redesign
+    cp -R /path/to/extracted/. .
+    git status
+    git add -A && git commit -m "Platform redesign and pricing management"
+    git push -u origin platform-redesign
+Open a pull request, wait for CI, merge. In the browser: **Add file > Upload files** and drag the extracted
+folders into the repository root, keeping the paths.
 
-Open a pull request, wait for the CI jobs to pass, then merge. Railway redeploys `main` automatically.
-On Windows, copy the extracted contents into the repository folder and choose "Replace"; GitHub Desktop works too.
+## 3. Database migration
+Nothing to run by hand: migrations 004 and 005 run when the app starts (see `docs/DATABASE.md`). Confirm under
+**Admin > System Health** that the last migration is `005_pricing_portal.sql`.
 
-## In the browser
-**Add file > Upload files**, drag the extracted folders and files into the repository root, and commit to a new
-branch. Check that the file list shows full paths such as `backend/app/services/deposits.py`.
+## 4. Railway environment variables
+No new or renamed variables. Keep what you have (`docs/ENVIRONMENT.md`). Provider credentials stay in Railway only.
 
-## After the deploy
-1. Open `/health`.
-2. **Admin > Settings > Payment settings**: "Deposits ready", correct address; press **Test RPC connection**.
-   If a value shows "saved here" and you want the Railway variable, press **Use Railway variables**.
-3. **Admin > Deposits**: for older stuck or failed rows, press **Verify on blockchain again**.
-4. Make one small real deposit.
-5. Telegram: set the bot picture in @BotFather with `/setuserpic` if you want the new logo there.
+## 5. After the deploy
+1. Open `/health`, then **Admin > System Health**.
+2. **Provider Sync > Service Synchronization** to fill provider names and categories.
+3. **Pricing Management**: check prices and the "Selling below cost" filter.
+4. **Payments / Settings**: Test RPC connection; make one small real deposit.
+5. Place one small real order.
 
-To undo: revert the merge on GitHub. The database change only adds two columns and can stay.
+To undo: revert the merge. The database changes only add things.
