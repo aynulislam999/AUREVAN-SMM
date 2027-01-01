@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 from ..core import ApiError, money, money_up, setting
 from ..database import db
-from . import provider
+from . import pricing, provider
 
 # Order types whose request fields are confirmed by the provider documentation.
 # The published API page lists only service, link, quantity, runs and interval for `add`,
@@ -22,6 +22,8 @@ ORDER_FIELDS = {
 def price_per_1000(s, default_markup):
     if s["price_override"] is not None:
         return s["price_override"]
+    if s.get("selling_price") is not None:
+        return s["selling_price"]
     cost = s["cost_per_1000"]
     if s["markup_percent"] is None and s["markup_fixed"] is None:
         return money_up(cost * (1 + Decimal(default_markup) / 100))
@@ -42,11 +44,11 @@ def order_fields(s):
     return fields
 
 
-def public_view(s, default_markup):
+def public_view(s, default_markup, price=None):
     low, high = limits(s)
     return {"id": s["id"], "name": s["display_name"], "description": s["description"],
             "delivery_info": s["delivery_info"], "category_id": s["category_id"], "category": s.get("category"),
-            "price_per_1000": price_per_1000(s, default_markup), "min": low, "max": high,
+            "price_per_1000": price_per_1000(s, default_markup) if price is None else price, "min": low, "max": high,
             "refill": s["refill"], "cancel": s["cancel"], "fields": order_fields(s), "drip_feed": s["drip_feed"]}
 
 
@@ -94,8 +96,9 @@ def sync(cfg):
             if existing:
                 # Admin-edited names, descriptions, pricing and limits are preserved.
                 tx.all("UPDATE services SET cost_per_1000=%s, provider_min=%s, provider_max=%s, refill=%s, cancel=%s, "
-                       "service_type=%s, available=TRUE, updated_at=now() WHERE id=%s",
-                       cost, max(low, 1), high, bool(item.get("refill")), bool(item.get("cancel")), kind, existing["id"])
+                       "service_type=%s, provider_name=%s, provider_category=%s, available=TRUE, updated_at=now() WHERE id=%s",
+                       cost, max(low, 1), high, bool(item.get("refill")), bool(item.get("cancel")), kind,
+                       scrub(item.get("name", ""), url), scrub(item.get("category", ""), url), existing["id"])
                 continue
             category = scrub(item.get("category", ""), url) or "General"
             tx.all("INSERT INTO categories(name) VALUES (%s) ON CONFLICT (name) DO NOTHING", category)
@@ -103,6 +106,9 @@ def sync(cfg):
                    "VALUES (%s,(SELECT id FROM categories WHERE name=%s),%s,%s,%s,%s,%s,%s,%s)",
                    ext, category, scrub(item.get("name", ""), url) or "Unnamed service", kind, cost, max(low, 1), high,
                    bool(item.get("refill")), bool(item.get("cancel")))
+            tx.all("UPDATE services SET provider_name=%s, provider_category=%s WHERE external_id=%s",
+                   scrub(item.get("name", ""), url), scrub(item.get("category", ""), url), ext)
+            pricing.store(tx, tx.val("SELECT id FROM services WHERE external_id=%s", ext), None)
             added += 1
         # An empty list is far more likely a fault than a real empty catalogue.
         if seen:

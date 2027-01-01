@@ -8,7 +8,7 @@ from decimal import ROUND_DOWN, Decimal
 
 from ..core import ApiError, audit, integer, money, money_up, notify_user, setting, sha, text
 from ..database import db
-from . import catalog, provider, rewards, wallet
+from . import catalog, provider, rewards, wallet, pricing
 
 FINAL = ("Completed", "Partial", "Canceled", "Failed")
 EXTERNAL_STATUS = {"pending": "Pending", "processing": "Processing", "in progress": "In Progress",
@@ -19,12 +19,7 @@ CUSTOMER_COLUMNS = ("id, service_id, service_name, target, quantity, charge, dis
 
 
 def reseller_price(tx, reseller, s):
-    fixed = tx.val("SELECT price_per_1000 FROM reseller_prices WHERE reseller_id=%s AND service_id=%s", reseller["id"], s["id"])
-    if fixed is not None:
-        return fixed
-    if reseller["markup_percent"] is not None:
-        return money_up(s["cost_per_1000"] * (1 + reseller["markup_percent"] / 100))
-    return catalog.price_per_1000(s, setting(tx, "default_markup_percent"))
+    return pricing.Book(tx, reseller=reseller).price(s)
 
 
 def quote(tx, user_id, body, lock=False, reseller=None):
@@ -49,7 +44,7 @@ def quote(tx, user_id, body, lock=False, reseller=None):
         if quantity * runs > high:
             raise ApiError(422, "invalid", f"Quantity x runs cannot exceed {high}")
         quantity *= runs
-    price = reseller_price(tx, reseller, s) if reseller else catalog.price_per_1000(s, setting(tx, "default_markup_percent"))
+    price = pricing.Book(tx, user_id, reseller).price(s)
     subtotal = money_up(price * quantity / 1000)
     promo, discount = None, Decimal(0)
     if body.get("promo_code"):
