@@ -377,7 +377,7 @@ def deposit_reverify(req, aid):
         if tx.one("SELECT 1 AS x FROM deposits WHERE tx_hash=%s AND id<>%s AND (user_id=%s OR reseller_id=%s) AND status IN ('Verifying','Confirmed')",
                   d["tx_hash"], did, d["user_id"], d["reseller_id"]):
             raise ApiError(409, "duplicate_hash", "This hash is attached to another deposit")
-        tx.all("UPDATE deposits SET status='Verifying' WHERE id=%s", did)
+        tx.all("UPDATE deposits SET status='Verifying', submitted_at=now(), checked_at=NULL WHERE id=%s", did)
         _log(tx, req, aid, "deposit.reverify", did)
     deposits.verify(req.cfg, did)
     return {"ok": True}
@@ -597,32 +597,59 @@ def integration_sync(req, aid):
 def payment_get(tx, req, aid):
     p = deposits.payment_config(tx, req.cfg)
     return {"receiving_address": p["address"], "network": "BNB Smart Chain (BEP20), chain 56", "usdt_contract": p["contract"],
-            "confirmations": p["confirmations"], "rpc_configured": bool(p["rpc"]), "ready": deposits.ready(p)}
+            "confirmations": p["confirmations"], "rpc_configured": bool(p["rpc"]), "ready": deposits.ready(p),
+            "sources": p["sources"], "problems": deposits.problems(p)}
+
+
+def _super_with_password(tx, req, aid):
+    if tx.val("SELECT role FROM admins WHERE id=%s", aid) != "super_admin":
+        raise ApiError(403, "forbidden", "Only a Super Admin can change payment settings")
+    if not check_password(str(req.body.get("password", ""))[:128], tx.val("SELECT password_hash FROM admins WHERE id=%s", aid)):
+        raise ApiError(403, "bad_password", "Enter your password to change payment settings")
 
 
 def payment_save(tx, req, aid):
     b = req.body
-    if tx.val("SELECT role FROM admins WHERE id=%s", aid) != "super_admin":
-        raise ApiError(403, "forbidden", "Only a Super Admin can change payment settings")
-    if not check_password(str(b.get("password", ""))[:128], tx.val("SELECT password_hash FROM admins WHERE id=%s", aid)):
-        raise ApiError(403, "bad_password", "Enter your password to change payment settings")
+    _super_with_password(tx, req, aid)
+    current = deposits.payment_config(tx, req.cfg)
     address = str(b.get("receiving_address") or "").strip()
-    if address:
+    changed = []
+    # Only real changes are stored, so an untouched form never overrides the Railway variables.
+    if address and address != current["address"]:
         if not deposits.ADDRESS.fullmatch(address):
             raise ApiError(422, "invalid", "Receiving address must be a public 0x address (42 characters)")
         set_secret(tx, req.cfg, "receiving_address", address)
-    if b.get("rpc_url"):
-        if not str(b["rpc_url"]).startswith("https://"):
+        changed.append(f"address={address}")
+    rpc = str(b.get("rpc_url") or "").strip()
+    if rpc:
+        if not rpc.startswith("https://"):
             raise ApiError(422, "invalid", "RPC URL must start with https://")
-        set_secret(tx, req.cfg, "rpc_url", str(b["rpc_url"])[:300])
+        set_secret(tx, req.cfg, "rpc_url", rpc[:300])
+        changed.append("rpc_url")
     if b.get("confirmations"):
-        set_secret(tx, req.cfg, "confirmations", str(integer(b["confirmations"], "confirmations", 3, 1000)))
+        count = integer(b["confirmations"], "confirmations", 3, 1000)
+        if count != current["confirmations"]:
+            set_secret(tx, req.cfg, "confirmations", str(count))
+            changed.append(f"confirmations={count}")
     if b.get("usdt_contract"):
         if str(b["usdt_contract"]).lower() != deposits.OFFICIAL_USDT:
             raise ApiError(422, "invalid", "Only the official BSC USDT contract is accepted")
         set_secret(tx, req.cfg, "usdt_contract", deposits.OFFICIAL_USDT)
-    _log(tx, req, aid, "payment.update", detail=f"address={address}" if address else None)
+    _log(tx, req, aid, "payment.update", detail=", ".join(changed) or None)
     return payment_get(tx, req, aid)
+
+
+def payment_reset(tx, req, aid):
+    """Removes saved payment values so that the Railway variables apply again."""
+    _super_with_password(tx, req, aid)
+    for key in deposits.SETTINGS:
+        tx.all("DELETE FROM integration_settings WHERE key=%s", key)
+    _log(tx, req, aid, "payment.reset")
+    return payment_get(tx, req, aid)
+
+
+def payment_test(req, aid):
+    return deposits.diagnose(req.cfg)
 
 
 # ---------- admins and logs ----------
@@ -693,6 +720,7 @@ ROUTES = [
     G("/settings", "settings.manage", settings_get), P("/settings", "settings.manage", settings_save), P("/maintenance", "settings.manage", maintenance),
     G("/integration", "integration.manage", integration_status), N("/integration/check", "integration.manage", integration_check), N("/integration/sync", "integration.manage", integration_sync),
     G("/payment", "settings.manage", payment_get), P("/payment", "settings.manage", payment_save),
+    P("/payment/reset", "settings.manage", payment_reset), N("/payment/test", "settings.manage", payment_test),
     G("/admins", "admins.manage", admin_list), P("/admins", "admins.manage", admin_save),
     G("/logs", "logs.view", logs),
 ]

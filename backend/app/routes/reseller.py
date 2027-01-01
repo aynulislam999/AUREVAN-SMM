@@ -259,8 +259,8 @@ async def v2(request):
 
 
 PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>AUREVAN SMM API Reseller</title><link rel=stylesheet href=/admin/admin.css><html data-theme=dark>
-<div class=login><form class=card method=post action=/reseller><h1>API Reseller application</h1>%s</form></div>"""
+<title>AUREVAN SMM API Reseller</title><link rel=icon href=/favicon.png><link rel=stylesheet href=/admin/admin.css><html data-theme=dark>
+<div class=login><form class=card method=post action=/reseller><img class=login-logo src=/aurevan-logo.png alt="AUREVAN SMM" width=190><h1>API Reseller application</h1>%s</form></div>"""
 FIELDS = """<label>Business name<input name=name required maxlength=80></label><label>Email<input name=email type=email required></label>
 <label>Website or app<input name=website maxlength=200></label><label>How will you use the API?<textarea name=description maxlength=1000></textarea></label>
 <button class=primary>Apply</button>"""
