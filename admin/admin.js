@@ -124,6 +124,43 @@ function list({ path, columns, filters = [], search = true, extra }) {
 const ORDER_STATUSES = ['Pending', 'Processing', 'In Progress', 'Completed', 'Partial', 'Canceled', 'Failed'];
 const statusFilter = (all) => ['status', [['', 'All statuses'], ...all.map(s => [s, s])]];
 
+function paymentCard(p, card) {
+  const from = key => ({ admin: 'saved here', railway: 'Railway variable', missing: 'not set' })[p.sources[key]];
+  const result = h('div');
+  const reset = form([['password', 'Your password', 'password']], 'Use Railway variables', async v => { await api('/payment/reset', v); render(); });
+  return card('Payment settings (receive only)',
+    h('p', {}, h('span', { class: 'badge ' + (p.ready ? 'good' : 'bad') }, p.ready ? 'Deposits ready' : 'Deposits not ready'), ' ', p.network),
+    p.problems.map(x => h('p', { class: 'error' }, x)),
+    table([['Setting', 'name'], ['In use', 'value'], ['Source', 'source']], [
+      { name: 'Receiving address', value: p.receiving_address, source: from('address') },
+      { name: 'USDT contract', value: p.usdt_contract, source: from('contract') },
+      { name: 'BSC RPC URL', value: p.rpc_configured ? 'configured' : '', source: from('rpc') },
+      { name: 'Confirmations', value: String(p.confirmations), source: from('confirmations') }]),
+    button('Test RPC connection', async () => {
+      const r = await api('/payment/test', {});
+      result.replaceChildren(table([['Check', 'name'], ['Result', c => c.ok ? 'OK' : 'Problem'], ['Detail', 'detail']], r.checks));
+    }), result,
+    h('p', { class: 'muted' }, 'A value saved here replaces the Railway variable. Leave a field unchanged to keep what is in use.'),
+    form([['receiving_address', 'Public receiving address', 'text', p.receiving_address], ['rpc_url', 'BSC RPC URL (blank keeps)', 'password'], ['confirmations', 'Confirmations required', 'number', p.confirmations], ['password', 'Your password', 'password']], 'Save', async v => { await api('/payment', v); render(); }),
+    Object.values(p.sources).includes('admin') && reset);
+}
+
+const ICONS = {
+  dashboard: 'M4 13h6V4H4zM14 20h6V4h-6zM4 20h6v-3H4z', customers: 'M9 11a4 4 0 100-8 4 4 0 000 8zM2 21a7 7 0 0114 0M17 4a3.500 3.500 0 010 7M18 14a6 6 0 014 7',
+  orders: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', services: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+  deposits: 'M12 3v12M7 10l5 5 5-5M4 20h16', promos: 'M3 11V4h7l11 11-7 7zM7.500 8h.01', referrals: 'M12 7v14M4 11h16v10H4zM3 7h18v4H3zM12 7S8 1 7 4s5 3 5 3zm0 0s4-6 5-3-5 3-5 3z',
+  loyalty: 'M12 3l2.800 5.700 6.200.900-4.500 4.400 1.100 6.200L12 17.300l-5.600 2.900 1.100-6.200L3 9.600l6.200-.900z', tickets: 'M4 5h16v11H9l-5 4z',
+  notifications: 'M6 16V11a6 6 0 1112 0v5l2 2H4zM10 21h4', resellers: 'M8 9l-5 3 5 3M16 9l5 3-5 3M14 5l-4 14', campaigns: 'M3 10v4h4l9 5V5l-9 5zM19 9v6',
+  integration: 'M9 3v5M15 3v5M6 8h12v3a6 6 0 01-12 0zM12 17v4', settings: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6',
+  admins: 'M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6z', logs: 'M6 3h9l4 4v14H6zM9 12h7M9 16h7', account: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0',
+};
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('class', 'icon'); svg.setAttribute('aria-hidden', 'true');
+  path.setAttribute('d', ICONS[name] || ICONS.dashboard); svg.append(path);
+  return svg;
+}
+
 const pages = {
   dashboard: ['Dashboard', 'dashboard.view', async () => {
     const holder = h('div', { id: 'view' });
@@ -245,8 +282,7 @@ const pages = {
     return [
       card('Maintenance mode', h('p', {}, s.maintenance ? 'ON: customers cannot order or deposit.' : 'Off'),
         form([['enabled', 'Maintenance enabled', 'checkbox', s.maintenance], ['message', 'Message shown to customers', 'text', s.maintenance_message]], 'Apply', async v => { await api('/maintenance', v); render(); })),
-      card('Payment settings (receive only)', h('p', { class: 'muted' }, `${p.network} · Token ${p.usdt_contract} · RPC ${p.rpc_configured ? 'configured' : 'missing'} · Deposits ${p.ready ? 'ready' : 'not ready'}`),
-        form([['receiving_address', 'Public receiving address', 'text', p.receiving_address], ['rpc_url', 'BSC RPC URL (blank keeps)', 'password'], ['confirmations', 'Confirmations required', 'number', p.confirmations], ['password', 'Your password', 'password']], 'Save', async v => { await api('/payment', v); render(); })),
+      paymentCard(p, card),
       card('Pricing and deposits', save([['default_markup_percent', 'Default markup %', 'number', s.default_markup_percent], ['cost_to_usd_rate', 'Cost currency → USD rate (if not USD)', 'text', s.cost_to_usd_rate], ['min_deposit', 'Minimum deposit USD', 'text', s.min_deposit], ['max_deposit', 'Maximum deposit USD', 'text', s.max_deposit]])),
       card('Referral rules', save([['referral_enabled', 'Enabled', 'checkbox', s.referral_enabled], ['referral_reward', 'Reward USD', 'text', s.referral_reward], ['referral_min_order', 'Minimum completed order USD', 'text', s.referral_min_order], ['referral_max_rewards', 'Maximum rewards per referrer', 'number', s.referral_max_rewards]])),
       card('Loyalty rules', save([['loyalty_enabled', 'Enabled', 'checkbox', s.loyalty_enabled], ['loyalty_points_per_usd', 'Points earned per USD', 'text', s.loyalty_points_per_usd], ['loyalty_points_per_usd_redeem', 'Points that equal $1', 'number', s.loyalty_points_per_usd_redeem], ['loyalty_min_redeem', 'Minimum redemption', 'number', s.loyalty_min_redeem], ['loyalty_daily_redeem_limit', 'Daily redemption limit', 'number', s.loyalty_daily_redeem_limit], ['loyalty_expiry_days', 'Expiry days (0 = never)', 'number', s.loyalty_expiry_days]]),
@@ -415,7 +451,7 @@ async function render() {
   const [title, , build] = pages[key];
   $('#title').textContent = title;
   $('#side').classList.remove('open');
-  $('#nav').replaceChildren(...allowed.map(k => h('a', { href: '#' + k, class: k === key ? 'active' : null }, pages[k][0])));
+  $('#nav').replaceChildren(...allowed.map(k => h('a', { href: '#' + k, class: k === key ? 'active' : null }, icon(k), pages[k][0])));
   $('#view').replaceChildren(h('div', { class: 'empty' }, 'Loading…'));
   try {
     const content = await build();
@@ -447,8 +483,8 @@ $('#logout').addEventListener('click', () => run(async () => { try { await api('
 $('#menu').addEventListener('click', () => $('#side').classList.toggle('open'));
 addEventListener('hashchange', () => { if (me && access) render(); });
 
-let theme = 'system';
-try { theme = localStorage.getItem('theme') || 'system'; } catch { /* unavailable */ }
+let theme = 'dark';
+try { theme = localStorage.getItem('theme') || 'dark'; } catch { /* unavailable */ }
 document.documentElement.dataset.theme = $('#theme').value = theme;
 $('#theme').addEventListener('change', e => { document.documentElement.dataset.theme = e.target.value; try { localStorage.setItem('theme', e.target.value); } catch { /* unavailable */ } });
 
