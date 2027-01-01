@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#060b16">
+  <title>AUREVAN SMM</title>
+  <link rel="icon" href="favicon.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="app.css">
+  <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header id="top" hidden>
+    <button id="back" aria-label="Back" hidden>←</button>
+    <a href="#home" class="brandmark" aria-label="Home"><img src="aurevan-logo.png" alt="AUREVAN SMM"></a>
+    <h1 id="title">AUREVAN SMM</h1>
+    <a href="#notifications" class="iconlink" aria-label="Notifications" data-icon="bell"></a>
+    <a href="#profile" class="iconlink" aria-label="Profile" data-icon="user"></a>
+  </header>
+  <nav id="tabs" hidden aria-label="Main">
+    <a href="#home" data-icon="home"><span>Home</span></a>
+    <a href="#services" data-icon="grid"><span>Services</span></a>
+    <a href="#new" data-icon="plus" class="primary-tab"><span>New order</span></a>
+    <a href="#orders" data-icon="list"><span>Orders</span></a>
+    <a href="#wallet" data-icon="wallet"><span>Wallet</span></a>
+  </nav>
+  <main id="view"><div class="center"><img src="aurevan-logo.png" alt="AUREVAN SMM" class="logo big"></div></main>
+  <dialog id="dialog"></dialog>
+  <noscript>AUREVAN SMM needs JavaScript.</noscript>
+</body>
+</html>
