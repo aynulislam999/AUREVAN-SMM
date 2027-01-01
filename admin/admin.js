@@ -61,6 +61,30 @@ const button = (label, fn, cls) => h('button', { type: 'button', class: cls, onc
 const date = v => v ? new Date(v).toLocaleString() : '—';
 const usd = v => v == null ? '—' : '$' + Number(v).toFixed(Math.abs(v) < 1 && v != 0 ? 4 : 2);
 
+function countUp(value, money) {
+  const show = v => money ? usd(v) : String(Math.round(v)), el = h('b', {}, show(value));
+  if (!value || matchMedia('(prefers-reduced-motion: reduce)').matches) return el;
+  const start = performance.now();
+  const step = t => { const p = Math.min(1, (t - start) / 600); el.textContent = p === 1 ? show(value) : show(value * (1 - (1 - p) ** 3)); if (p < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+  return el;
+}
+
+function chart(title, points, fmt) {
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg');
+  const max = Math.max(1e-9, ...points.map(p => p[1]));
+  svg.setAttribute('class', 'chart'); svg.setAttribute('viewBox', `0 0 ${Math.max(points.length, 14) * 10} 100`); svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', title);
+  points.forEach(([label, v], i) => {
+    const r = document.createElementNS(ns, 'rect'), height = Math.max(1, v / max * 98), t = document.createElementNS(ns, 'title');
+    for (const [k, x] of Object.entries({ x: i * 10 + 1, y: 100 - height, width: 8, height, rx: 1.5 })) r.setAttribute(k, x);
+    t.textContent = `${label}: ${fmt(v)}`; r.append(t); svg.append(r);
+  });
+  return h('div', { class: 'card' }, h('h3', {}, title), points.length ? [svg, h('small', { class: 'muted' }, `${points[0][0]} to ${points[points.length - 1][0]} · peak ${fmt(max)}`)] : h('div', { class: 'empty' }, 'No data in this period.'));
+}
+
+function skeleton() { return h('div', { class: 'skeletons', 'aria-label': 'Loading' }, [1, 2, 3, 4].map(() => h('div', { class: 'skeleton' }))); }
+
 function table(columns, rows) {
   if (!rows.length) return h('div', { class: 'table' }, h('div', { class: 'empty' }, 'Nothing to show yet.'));
   return h('div', { class: 'table' }, h('table', {},
@@ -102,7 +126,7 @@ function list({ path, columns, filters = [], search = true, extra }) {
   const state = { page: 1, limit: 25 };
   const holder = h('div'), pager = h('div', { class: 'toolbar' });
   async function load() {
-    holder.replaceChildren(h('div', { class: 'empty' }, 'Loading…'));
+    holder.replaceChildren(skeleton());
     try {
       const qs = new URLSearchParams(Object.entries(state).filter(([, v]) => v !== ''));
       const data = await api(path + '?' + qs);
@@ -145,6 +169,8 @@ function paymentCard(p, card) {
     Object.values(p.sources).includes('admin') && reset);
 }
 
+const ROLES = { super_admin: 'Super Admin', order_manager: 'Manager', finance_manager: 'Finance Admin', support_manager: 'Support Agent' };
+
 const ICONS = {
   dashboard: 'M4 13h6V4H4zM14 20h6V4h-6zM4 20h6v-3H4z', customers: 'M9 11a4 4 0 100-8 4 4 0 000 8zM2 21a7 7 0 0114 0M17 4a3.500 3.500 0 010 7M18 14a6 6 0 014 7',
   orders: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', services: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
@@ -152,6 +178,7 @@ const ICONS = {
   loyalty: 'M12 3l2.800 5.700 6.200.900-4.500 4.400 1.100 6.200L12 17.300l-5.600 2.900 1.100-6.200L3 9.600l6.200-.900z', tickets: 'M4 5h16v11H9l-5 4z',
   notifications: 'M6 16V11a6 6 0 1112 0v5l2 2H4zM10 21h4', resellers: 'M8 9l-5 3 5 3M16 9l5 3-5 3M14 5l-4 14', campaigns: 'M3 10v4h4l9 5V5l-9 5zM19 9v6',
   integration: 'M9 3v5M15 3v5M6 8h12v3a6 6 0 01-12 0zM12 17v4', settings: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6',
+  pricing: 'M12 3v18M16 7c-1-2-8-2.500-8 1.500s9 2.500 9 7-8 4-9 1.500', apilogs: 'M4 5h16v14H4zM7 9l3 3-3 3M12 15h5', docs: 'M5 4h11l3 3v13H5zM9 10h6M9 14h6', reports: 'M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3', health: 'M3 12h4l2-6 4 12 2-6h6',
   admins: 'M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6z', logs: 'M6 3h9l4 4v14H6zM9 12h7M9 16h7', account: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0',
 };
 function icon(name) {
@@ -163,33 +190,28 @@ function icon(name) {
 
 const pages = {
   dashboard: ['Dashboard', 'dashboard.view', async () => {
-    const holder = h('div', { id: 'view' });
+    const holder = h('div', { class: 'stack' });
     async function load(days) {
       const d = await api('/dashboard?days=' + days);
-      const max = Math.max(1, ...d.daily.map(x => +x.sales));
-      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      svg.setAttribute('class', 'chart'); svg.setAttribute('viewBox', `0 0 ${Math.max(d.daily.length, 14) * 10} 100`); svg.setAttribute('preserveAspectRatio', 'none');
-      d.daily.forEach((x, i) => {
-        const r = document.createElementNS(svg.namespaceURI, 'rect');
-        const height = Math.max(1, +x.sales / max * 98);
-        for (const [k, v] of Object.entries({ x: i * 10 + 1, y: 100 - height, width: 8, height })) r.setAttribute(k, v);
-        const t = document.createElementNS(svg.namespaceURI, 'title'); t.textContent = `${x.day}: ${usd(x.sales)}, ${x.orders} orders`;
-        r.append(t); svg.append(r);
-      });
       holder.replaceChildren(
-        h('div', { class: 'toolbar' }, h('select', { onchange: e => run(() => load(e.target.value)) }, [1, 7, 30, 90, 365].map(n => h('option', { value: n, selected: n == days }, n === 1 ? 'Last 24 hours' : `Last ${n} days`))),
+        h('div', { class: 'toolbar' }, h('select', { 'aria-label': 'Period', onchange: e => run(() => load(e.target.value)) }, [1, 7, 30, 90, 365].map(n => h('option', { value: n, selected: n == days }, n === 1 ? 'Last 24 hours' : `Last ${n} days`))),
           h('span', { class: 'muted' }, 'Total users is all-time; other figures follow the date filter.')),
-        h('div', { class: 'stats' }, [['Total users', d.users], ['Active users', d.active_users], ['Orders', d.orders], ['Pending', d.pending], ['Processing', d.processing], ['Completed', d.completed], ['Canceled', d.canceled], ['Deposits', usd(d.deposits)], ['Customer spending', usd(d.spending)], ['Sales', usd(d.sales)], ['Est. gross margin', usd(d.gross_margin)], ['Orders to review', d.needs_review], ['Ledger mismatches', d.ledger_mismatches]]
-          .map(([k, v]) => h('div', { class: 'card stat' }, h('span', { class: 'muted' }, k), h('b', {}, v)))),
-        h('p', { class: 'muted' }, 'Gross margin is sales minus service cost. It is not net profit: fees, hosting and other expenses are not deducted.'),
-        h('div', { class: 'card' }, h('h3', {}, 'Sales per day'), d.daily.length ? svg : h('div', { class: 'empty' }, 'No orders in this period.')),
+        h('div', { class: 'stats' }, [['Total users', d.users], ['Active users', d.active_users], ['Revenue', d.sales, true], ['Deposits', d.deposits, true], ['Orders', d.orders], ['Pending', d.pending], ['Processing', d.processing], ['Completed', d.completed], ['Failed', d.failed], ['Canceled', d.canceled],
+          ['Provider cost', d.provider_cost, true], ['Est. gross profit', d.gross_margin, true], ['API revenue', d.api_revenue, true], ['Customer spending', d.spending, true], ['Orders to review', d.needs_review], ['Ledger mismatches', d.ledger_mismatches]]
+          .map(([k, v, money]) => h('div', { class: 'card stat' }, h('span', { class: 'muted' }, k), countUp(+v, money)))),
+        h('p', { class: 'muted' }, 'Gross profit is revenue minus provider cost. It is not net profit: fees, hosting and other expenses are not deducted.'),
+        h('div', { class: 'split' },
+          chart('Revenue per day', d.daily.map(x => [x.day, +x.sales]), usd),
+          chart('Orders per day', d.daily.map(x => [x.day, +x.orders]), String),
+          chart('Deposits per day', d.daily_deposits.map(x => [x.day, +x.amount]), usd),
+          chart('Orders by status', Object.entries(d.order_status), String)),
         h('h3', {}, 'Recent activity'), table([['Action', 'action'], ['Target', 'target'], ['By', 'actor_kind'], ['When', r => date(r.created_at)]], d.recent));
     }
     await load(30);
     return [holder];
   }],
 
-  customers: ['Customers', 'customers.view', () => list({ path: '/customers', columns: reload => [['ID', 'id'], ['Email', 'email'], ['Name', 'name'], ['Balance', r => usd(r.balance)], ['Status', 'status'], ['Joined', r => date(r.created_at)], ['', r => button('Open', () => customerModal(r.id, reload))]] })],
+  customers: ['Users', 'customers.view', () => list({ path: '/customers', columns: reload => [['ID', 'id'], ['Email', 'email'], ['Name', 'name'], ['Balance', r => usd(r.balance)], ['Status', 'status'], ['Joined', r => date(r.created_at)], ['', r => button('Open', () => customerModal(r.id, reload))]] })],
 
   orders: ['Orders', 'orders.view', () => list({ path: '/orders', filters: [statusFilter(ORDER_STATUSES), ['problems', [['', 'All orders'], ['true', 'Failed or needs review']]]],
     columns: reload => [['ID', 'id'], ['Customer', 'email'], ['Service', 'service_name'], ['Qty', 'quantity'], ['Charge', r => usd(r.charge)], ['Status', 'status'], ['Problem', 'sync_problem'], ['Created', r => date(r.created_at)], ['', r => button('Open', () => orderModal(r.id, reload))]] })],
@@ -206,11 +228,11 @@ const pages = {
           await api('/services/bulk', { ids: [...selected], changes }); selected.clear(); $('#modal').close(); reload();
         }))), button('Categories', categoriesModal)],
       columns: reload => [['', r => h('input', { type: 'checkbox', checked: selected.has(r.id), onchange: e => e.target.checked ? selected.add(r.id) : selected.delete(r.id) })],
-        ['ID', 'id'], ['Name', 'display_name'], ['Category', 'category'], ['Cost/1000', r => usd(r.cost_per_1000)], ['Price/1000', r => usd(r.price_per_1000)], ['Gross margin', r => usd(r.margin_per_1000)],
+        ['ID', 'id'], ['Name', 'display_name'], ['Category', 'category'], ['Provider', r => r.provider_service_id && h('div', {}, '#' + r.provider_service_id, h('small', { class: 'muted block' }, [r.provider_name, r.provider_category].filter(Boolean).join(' · ') || 'Synchronise to fill'))], ['Min / Max', r => `${r.min_override || r.provider_min} / ${r.max_override || r.provider_max}`], ['Cost/1000', r => usd(r.cost_per_1000)], ['Price/1000', r => usd(r.price_per_1000)], ['Gross margin', r => usd(r.margin_per_1000)],
         ['State', r => !r.available ? 'Unavailable' : !r.orderable ? 'Unsupported type' : r.enabled ? 'Enabled' : 'Disabled'], ['', r => button('Edit', () => serviceModal(r, reload))]] });
   }],
 
-  deposits: ['Deposits', 'deposits.view', () => list({ path: '/deposits', filters: [statusFilter(['Pending', 'Verifying', 'Confirmed', 'Rejected', 'Failed'])],
+  deposits: ['Payments', 'deposits.view', () => list({ path: '/deposits', filters: [statusFilter(['Pending', 'Verifying', 'Confirmed', 'Rejected', 'Failed'])],
     columns: reload => [['ID', 'id'], ['Customer', 'email'], ['Expected', 'pay_amount'], ['Received', 'received_amount'], ['Status', 'status'], ['Reason', 'reason'], ['Hash', 'tx_hash'], ['Verified', r => date(r.verified_at)], ['', r => button('Open', () => depositModal(r, reload))]] })],
 
   promos: ['Promo codes', 'promos.manage', () => list({ path: '/promos', search: false, extra: reload => button('New code', () => promoModal({}, reload), 'primary'),
@@ -242,7 +264,7 @@ const pages = {
       async v => { await api('/notifications', v); reload(); })), ...lists];
   }],
 
-  resellers: ['API Resellers', 'resellers.manage', () => [
+  resellers: ['Resellers & API', 'resellers.manage', () => [
     h('p', { class: 'muted' }, `Application form: ${BASE || location.origin}/reseller · API endpoint: ${BASE || location.origin}/api/v2`),
     h('div', { class: 'toolbar' }, button('Usage report (30 days)', async () => {
       const d = await api('/resellers/usage?limit=100');
@@ -261,13 +283,13 @@ const pages = {
     return [h('div', { class: 'card' }, h('h3', {}, 'New campaign'), h('p', { class: 'muted' }, 'Only customers with notifications on receive promotions. Email also needs their opt-in and a verified address.'), campaignForm({ channels: 'inapp' }, () => reload())), ...lists];
   }],
 
-  integration: ['Integration Status', 'integration.manage', async () => {
+  integration: ['Provider Sync', 'integration.manage', async () => {
     const d = await api('/integration');
     const yes = v => v ? 'configured' : 'not configured';
     return [h('div', { class: 'card' }, h('h3', {}, 'API Connection'),
       h('p', {}, `Service integration: ${yes(d.configured)} · Available services: ${d.services}`),
       h('p', { class: 'muted' }, 'Credentials are set only in the server environment variables.'),
-      h('div', { class: 'toolbar' }, button('Check connection status', async () => { const r = await api('/integration/check', {}); toast(r.connected ? 'Connected' : 'Not connected: ' + r.reason, !r.connected); }),
+      h('div', { class: 'toolbar' }, button('Check connection status', async () => { const r = await api('/integration/check', {}); toast(r.connected ? `Connected · provider balance ${r.balance || 'n/a'} ${r.currency || ''}` : 'Not connected: ' + r.reason, !r.connected); }),
         button('Service Synchronization', async () => { const r = await api('/integration/sync', {}); toast(`Received ${r.received}, new ${r.added}, skipped ${r.skipped}`); render(); }, 'primary'))),
       h('div', { class: 'card' }, h('h3', {}, 'Telegram and email'),
         h('p', {}, `Telegram messages: ${yes(d.push_configured)} · Email: ${yes(d.email_configured)} · Linked chats: ${d.devices}`),
@@ -283,7 +305,7 @@ const pages = {
       card('Maintenance mode', h('p', {}, s.maintenance ? 'ON: customers cannot order or deposit.' : 'Off'),
         form([['enabled', 'Maintenance enabled', 'checkbox', s.maintenance], ['message', 'Message shown to customers', 'text', s.maintenance_message]], 'Apply', async v => { await api('/maintenance', v); render(); })),
       paymentCard(p, card),
-      card('Pricing and deposits', save([['default_markup_percent', 'Default markup %', 'number', s.default_markup_percent], ['cost_to_usd_rate', 'Cost currency → USD rate (if not USD)', 'text', s.cost_to_usd_rate], ['min_deposit', 'Minimum deposit USD', 'text', s.min_deposit], ['max_deposit', 'Maximum deposit USD', 'text', s.max_deposit]])),
+      card('Currency and deposits', h('p', { class: 'muted' }, 'Selling prices are managed under Pricing Management.'), save([['cost_to_usd_rate', 'Cost currency → USD rate (if not USD)', 'text', s.cost_to_usd_rate], ['min_deposit', 'Minimum deposit USD', 'text', s.min_deposit], ['max_deposit', 'Maximum deposit USD', 'text', s.max_deposit]])),
       card('Referral rules', save([['referral_enabled', 'Enabled', 'checkbox', s.referral_enabled], ['referral_reward', 'Reward USD', 'text', s.referral_reward], ['referral_min_order', 'Minimum completed order USD', 'text', s.referral_min_order], ['referral_max_rewards', 'Maximum rewards per referrer', 'number', s.referral_max_rewards]])),
       card('Loyalty rules', save([['loyalty_enabled', 'Enabled', 'checkbox', s.loyalty_enabled], ['loyalty_points_per_usd', 'Points earned per USD', 'text', s.loyalty_points_per_usd], ['loyalty_points_per_usd_redeem', 'Points that equal $1', 'number', s.loyalty_points_per_usd_redeem], ['loyalty_min_redeem', 'Minimum redemption', 'number', s.loyalty_min_redeem], ['loyalty_daily_redeem_limit', 'Daily redemption limit', 'number', s.loyalty_daily_redeem_limit], ['loyalty_expiry_days', 'Expiry days (0 = never)', 'number', s.loyalty_expiry_days]]),
         h('p', { class: 'muted' }, 'Tiers: one per line as Name:lifetime points'),
@@ -292,15 +314,34 @@ const pages = {
     ];
   }],
 
-  admins: ['Administrators', 'admins.manage', async () => {
+  admins: ['Roles & Admins', 'admins.manage', async () => {
     const d = await api('/admins');
     const edit = a => openModal(a ? a.email : 'New administrator', form(
-      [...(a ? [] : [['email', 'Email', 'email']]), ['password', a ? 'New password (blank keeps)' : 'Password (12+ characters)', 'password'], ['role', 'Role', 'select', a?.role || 'support_manager', d.roles], ['active', 'Active', 'checkbox', a ? a.active : true]],
+      [...(a ? [] : [['email', 'Email', 'email']]), ['password', a ? 'New password (blank keeps)' : 'Password (12+ characters)', 'password'], ['role', 'Role', 'select', a?.role || 'support_manager', d.roles.map(r => [r, ROLES[r] || r])], ['active', 'Active', 'checkbox', a ? a.active : true]],
       'Save', async v => { await api('/admins', a ? { ...v, id: a.id } : v); $('#modal').close(); render(); }));
-    return [h('div', { class: 'toolbar' }, button('New administrator', () => edit(), 'primary')), table([['Email', 'email'], ['Role', 'role'], ['Active', a => a.active ? 'Yes' : 'No'], ['Created', a => date(a.created_at)], ['', a => button('Edit', () => edit(a))]], d.items)];
+    return [h('div', { class: 'toolbar' }, button('New administrator', () => edit(), 'primary')), table([['Email', 'email'], ['Role', a => ROLES[a.role] || a.role], ['Active', a => a.active ? 'Yes' : 'No'], ['Created', a => date(a.created_at)], ['', a => button('Edit', () => edit(a))]], d.items)];
   }],
 
-  logs: ['Security logs', 'logs.view', () => list({ path: '/logs', columns: () => [['When', r => date(r.created_at)], ['Actor', r => `${r.actor_kind} ${r.actor_id ?? ''}`], ['Action', 'action'], ['Target', 'target'], ['Detail', 'detail'], ['IP', 'ip']] })],
+  logs: ['Audit Logs', 'logs.view', () => list({ path: '/logs', columns: () => [['When', r => date(r.created_at)], ['Actor', r => `${r.actor_kind} ${r.actor_id ?? ''}`], ['Action', 'action'], ['Target', 'target'], ['Detail', 'detail'], ['IP', 'ip']] })],
+
+  pricing: ['Pricing Management', 'pricing.manage', async () => pricingPage()],
+
+  apilogs: ['API Logs', 'resellers.manage', () => list({ path: '/api-logs', filters: [['errors', [['', 'All requests'], ['true', 'Errors only']]]],
+    columns: () => [['When', r => date(r.created_at)], ['Reseller', 'email'], ['Action', 'action'], ['Result', r => h('span', { class: 'badge ' + (r.ok ? 'good' : 'bad') }, r.ok ? 'OK' : r.code)], ['IP', 'ip']] })],
+
+  reports: ['Reports', null, () => [h('p', { class: 'muted' }, 'CSV files open in Excel and Google Sheets. Each export holds the newest 10,000 records.'),
+    h('div', { class: 'stats' }, [['Orders', 'orders', 'orders.view'], ['Deposits', 'deposits', 'deposits.view'], ['Customers', 'customers', 'customers.view']].filter(x => can(x[2]))
+      .map(([label, kind]) => h('div', { class: 'card' }, h('h3', {}, label + ' report'), button('Download CSV', async () => {
+        const d = await api('/export/' + kind);
+        if (!d.rows) return toast('There is nothing to export yet.');
+        saveBlob(new Blob(['\ufeff' + d.csv], { type: 'text/csv' }), d.filename);
+        toast(`Exported ${d.rows} rows`);
+      }, 'primary'))))]],
+
+  health: ['System Health', 'logs.view', async () => {
+    const d = await api('/system-health');
+    return [h('div', { class: 'toolbar' }, button('Check again', render)), table([['Check', 'name'], ['State', c => h('span', { class: 'badge ' + (c.ok ? 'good' : 'bad') }, c.ok ? 'OK' : 'Attention')], ['Detail', 'detail']], d.checks)];
+  }],
 
   account: ['My account', null, () => [h('div', { class: 'card' }, h('p', {}, `${me.email} · ${me.role}`), form([['current_password', 'Current password', 'password'], ['new_password', 'New password', 'password']], 'Change password', v => api('/password', v)))]],
 };
@@ -327,12 +368,15 @@ async function resellerModal(id, reload) {
     $('#modal-body').prepend(h('div', { class: 'card' }, h('b', {}, 'Copy this key now. It will not be shown again.'), h('p', { class: 'secret' }, key)));
   };
   const requestId = crypto.randomUUID().slice(0, 36);
+  const groups = can('pricing.manage') ? (await api('/pricing/groups')).items : null;
   openModal(r.name,
     h('p', {}, `${r.email} · ${r.status} · Balance ${usd(r.balance)}`), h('p', { class: 'muted' }, [r.website, r.description].filter(Boolean).join(' · ')),
     h('div', { class: 'toolbar' },
       r.status !== 'active' && button(r.status === 'suspended' ? 'Activate' : 'Approve', () => update({ status: 'active' }), 'primary'),
       r.status === 'pending' && button('Reject', () => update({ status: 'rejected' }), 'danger'),
       r.status === 'active' && button('Suspend', () => update({ status: 'suspended' }), 'danger')),
+    form([['user_email', 'Linked customer email (portal sign-in)', 'email']], 'Link customer', update),
+    groups && h('div', {}, h('h3', {}, 'Pricing group'), form([['group_id', 'Group', 'select', r.pricing_group_id || '', [['', 'None'], ...groups.map(g => [g.id, g.name])]]], 'Assign group', async v => { await api('/pricing/resellers/' + id, v); await refresh(); })),
     h('h3', {}, 'API keys'),
     r.status === 'active' && h('div', { class: 'toolbar' }, button('Generate key', () => newKey(false), 'primary'), button('Rotate (revoke all, new key)', () => newKey(true))),
     table([['Starts with', 'prefix'], ['Created', k => date(k.created_at)], ['Last used', k => date(k.last_used_at)], ['State', k => k.revoked_at ? 'Revoked' : 'Active'],
@@ -377,11 +421,15 @@ async function customerModal(id, reload) {
       if (!confirm(`Apply ${v.amount} USD to ${u.email}?`)) return;
       await api(`/customers/${id}/adjust`, { ...v, request_id: requestId }); reload(); await customerModal(id, reload);
     })),
+    can('customers.manage') && form([['name', 'Name', 'text', u.name]], 'Save name', update),
+    h('p', {}, 'API access: ', u.api_access ? `reseller #${u.api_access.id} (${u.api_access.status})` : 'none'),
+    can('pricing.manage') && await userPricing(id),
     h('h3', {}, 'Ledger'), table([['Type', 'type'], ['Amount', 'amount'], ['Balance', 'balance_after'], ['Description', 'description'], ['Admin', 'admin_id'], ['When', r => date(r.created_at)]], u.ledger),
     h('h3', {}, 'Orders'), table([['ID', 'id'], ['Service', 'service_name'], ['Charge', 'charge'], ['Status', 'status']], u.orders),
     h('h3', {}, 'Deposits'), table([['ID', 'id'], ['Amount', 'pay_amount'], ['Status', 'status'], ['Hash', 'tx_hash']], u.deposits),
-    h('h3', {}, 'Referred customers'), table([['Email', 'email'], ['Flag', 'flag'], ['Blocked', r => r.blocked ? 'Yes' : 'No']], u.referred));
-  $('#modal input[type=number]')?.setAttribute('step', 'any');
+    h('h3', {}, 'Referred customers'), table([['Email', 'email'], ['Flag', 'flag'], ['Blocked', r => r.blocked ? 'Yes' : 'No']], u.referred),
+    h('h3', {}, 'Activity'), table([['Action', 'action'], ['Target', 'target'], ['IP', 'ip'], ['When', r => date(r.created_at)]], u.activity));
+  anyStep();
 }
 
 async function orderModal(id, reload) {
@@ -444,15 +492,128 @@ async function ticketModal(id, reload) {
     h('div', { class: 'toolbar' }, button('Assign to me', () => update({ assign_to_me: true })), ['Open', 'Waiting', 'Closed'].map(s => button('Mark ' + s, () => update({ status: s })))));
 }
 
+const anyStep = () => document.querySelectorAll('#modal input[type=number], #view input[type=number]').forEach(i => i.setAttribute('step', 'any'));
+
+function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob), a = h('a', { href: url, download: name });
+  document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+}
+
+async function userPricing(id) {
+  const holder = h('div', { class: 'stack' });
+  const paint = p => {
+    holder.replaceChildren(h('h3', {}, 'Pricing assignment'),
+      form([['group_id', 'Pricing group', 'select', p.pricing_group_id || '', [['', 'None (default prices)'], ...p.groups.map(g => [g.id, g.name])]]], 'Assign group', async v => paint(await api('/pricing/users/' + id, v))),
+      form([['service_id', 'Service ID', 'number'], ['price', 'Individual price per 1000 (blank removes)', 'text']], 'Set individual price', async v => paint(await api('/pricing/users/' + id, v))),
+      table([['Service', 'service_id'], ['Name', 'display_name'], ['Price/1000', x => usd(x.price)]], p.prices));
+  };
+  paint(await api('/pricing/users/' + id));
+  return holder;
+}
+
+async function pricingPage() {
+  const tabs = { Services: priceServices, Rules: priceRules, Groups: priceGroups, Preview: pricePreview, History: priceHistory };
+  const body = h('div', { class: 'stack' }), bar = h('div', { class: 'tabs', role: 'tablist' });
+  const open = async name => {
+    for (const b of bar.children) b.setAttribute('aria-selected', String(b.textContent === name));
+    body.replaceChildren(skeleton());
+    body.replaceChildren(...await tabs[name]());
+    anyStep();
+  };
+  bar.append(...Object.keys(tabs).map(name => h('button', { type: 'button', role: 'tab', onclick: () => run(() => open(name)) }, name)));
+  await open('Services');
+  return [h('p', { class: 'muted' }, 'Price priority: 1. individual customer price, 2. pricing group, 3. default selling price. Synchronising never changes a selling price.'), bar, body];
+}
+
+async function priceServices() {
+  const selected = new Set();
+  const note = h('p', { class: 'error' });
+  const parts = list({ path: '/pricing', filters: [['below_cost', [['', 'All services'], ['true', 'Selling below cost']]]],
+    extra: reload => button('Bulk edit', () => {
+      if (!selected.size) return toast('Select at least one service first.', true);
+      openModal(`Edit ${selected.size} prices`, form([['change', 'Change', 'select', 'markup', [['markup', 'Set markup % over cost'], ['adjust', 'Raise or lower current price by %']]], ['value', 'Percent', 'number']], 'Apply', async v => {
+        await api('/pricing/bulk', { ...v, ids: [...selected] }); selected.clear(); $('#modal').close(); reload();
+      })); anyStep();
+    }),
+    columns: reload => [['', r => h('input', { type: 'checkbox', 'aria-label': 'Select service ' + r.id, checked: selected.has(r.id), onchange: e => e.target.checked ? selected.add(r.id) : selected.delete(r.id) })],
+      ['ID', 'id'], ['Service', 'name'], ['Category', 'category'], ['Cost/1000', r => usd(r.cost)], ['Selling', r => usd(r.price)], ['Profit', r => usd(r.profit)], ['Margin', r => r.margin == null ? '—' : r.margin + '%'],
+      ['Mode', r => h('span', {}, r.mode === 'manual' ? 'Manual' : 'Markup', r.below_cost ? h('span', { class: 'badge bad' }, 'Below cost') : r.outdated && r.mode !== 'manual' ? h('span', { class: 'badge' }, 'Rule gives ' + usd(r.rule_price)) : null)],
+      ['', r => button('Set price', () => priceModal(r, reload))]] });
+  api('/pricing?limit=1').then(d => { if (d.below_cost) note.textContent = `${d.below_cost} enabled service(s) now sell below provider cost. Orders are still accepted, so review these prices.`; }).catch(() => {});
+  return [note, ...parts];
+}
+
+function priceModal(r, reload) {
+  openModal(r.name, h('p', { class: 'muted' }, `Provider cost ${usd(r.cost)} per 1000 · current selling price ${usd(r.price)}`),
+    form([['mode', 'Pricing mode', 'select', r.mode, [['manual', 'Manual selling price'], ['markup', 'Markup over cost']]], ['price', 'Selling price per 1000 (manual)', 'number', r.price],
+      ['markup_percent', 'Markup % (blank = category/default)', 'number', r.markup_percent], ['markup_fixed', 'Fixed markup per 1000', 'number', r.markup_fixed]], 'Save price', async v => {
+      await api('/pricing/services/' + r.id, v); $('#modal').close(); reload();
+    }));
+  anyStep();
+}
+
+async function priceRules() {
+  const d = await api('/pricing?limit=1');
+  const result = h('div', { class: 'stack' });
+  const recalc = async (category_id, apply) => {
+    const r = await api('/pricing/recalculate', { category_id, apply });
+    result.replaceChildren(h('p', {}, r.applied ? `Updated ${r.count} prices.` : `${r.count} prices would change. Manual prices are left alone.`),
+      table([['ID', 'id'], ['Service', 'name'], ['Cost', x => usd(x.cost)], ['Old', x => usd(x.old)], ['New', x => usd(x.new)]], r.changes),
+      !r.applied && r.count ? button('Apply these prices', async () => { if (confirm(`Change ${r.count} selling prices?`)) await recalc(category_id, true); }, 'primary') : '');
+  };
+  return [h('div', { class: 'card' }, h('h3', {}, 'Global default markup'), h('p', { class: 'muted' }, 'Used for newly synchronised services and on recalculation. Saving it does not change existing prices.'),
+      form([['markup_percent', 'Default markup %', 'number', d.default_markup_percent]], 'Save default', v => api('/pricing/default', v))),
+    h('div', { class: 'card' }, h('h3', {}, 'Category markup'), table([['Category', 'name'], ['Markup %', c => form([['markup_percent', 'Blank = default', 'number', c.markup_percent]], 'Save', v => api('/pricing/categories/' + c.id, v))]], d.categories)),
+    h('div', { class: 'card' }, h('h3', {}, 'Recalculate selling prices'), h('p', { class: 'muted' }, 'Preview first. Nothing changes until you confirm.'),
+      form([['category_id', 'Scope', 'select', '', [['', 'All categories'], ...d.categories.map(c => [c.id, c.name])]]], 'Preview', v => recalc(v.category_id, false)), result)];
+}
+
+async function priceGroups() {
+  const holder = h('div', { class: 'stack' });
+  const paint = d => holder.replaceChildren(
+    h('div', {}, button('New group', () => edit({}), 'primary')),
+    table([['Group', 'name'], ['Discount %', 'discount_percent'], ['Customers', 'users'], ['Resellers', 'resellers'], ['', g => h('div', { class: 'toolbar' }, button('Edit', () => edit(g)), button('Prices', () => prices(g)))]], d.items));
+  const edit = g => { openModal(g.id ? 'Edit group' : 'New pricing group', form([['name', 'Name', 'text', g.name], ['discount_percent', 'Discount % off default price', 'number', g.discount_percent || 0]], 'Save group', async v => { paint(await api('/pricing/groups', { ...v, id: g.id })); $('#modal').close(); })); anyStep(); };
+  const prices = async g => {
+    const show = p => { openModal(g.name + ' prices', form([['service_id', 'Service ID', 'number'], ['price', 'Price per 1000 (blank removes)', 'text']], 'Set group price', async v => show(await api(`/pricing/groups/${g.id}/prices`, v))),
+      table([['Service', 'service_id'], ['Name', 'display_name'], ['Price/1000', x => usd(x.price)]], p.prices)); };
+    show(await api('/pricing/groups/' + g.id));
+  };
+  paint(await api('/pricing/groups'));
+  return [h('p', { class: 'muted' }, 'A price set for a service in a group wins over the group discount. Assign groups from a customer or reseller.'), holder];
+}
+
+async function pricePreview() {
+  const result = h('div');
+  return [h('div', { class: 'card' }, h('h3', {}, 'What would this customer pay?'),
+    form([['service_id', 'Service ID', 'number'], ['user_id', 'Customer ID (optional)', 'number'], ['reseller_id', 'Reseller ID (optional)', 'number']], 'Preview price', async v => {
+      const p = await api('/pricing/preview?' + new URLSearchParams(Object.entries(v).filter(x => x[1])));
+      result.replaceChildren(table([['Service', 'service'], ['Cost', x => usd(x.cost)], ['Default', x => usd(x.default_price)], ['Pays', x => usd(x.price)], ['Profit/1000', x => usd(x.profit)]], [p]));
+    }), result)];
+}
+
+async function priceHistory() {
+  return list({ path: '/pricing/history', search: false, columns: () => [['When', r => date(r.created_at)], ['Scope', 'scope'], ['Customer/Group', 'subject_id'], ['Service', r => r.display_name || r.service_id], ['Old', r => usd(r.old_price)], ['New', r => usd(r.new_price)], ['Admin', 'admin']] });
+}
+
+/* Sidebar sections; a page appears only if the admin's role allows it. */
+const SECTIONS = [['Overview', ['dashboard', 'customers', 'orders']], ['Commerce', ['services', 'integration', 'pricing', 'deposits', 'promos']],
+  ['Reseller', ['resellers', 'apilogs', 'apidocs']], ['Management', ['referrals', 'loyalty', 'tickets', 'notifications', 'campaigns', 'reports']],
+  ['System', ['settings', 'admins', 'logs', 'health', 'account']]];
+
 async function render() {
   let key = location.hash.slice(1);
-  const allowed = Object.keys(pages).filter(k => can(pages[k][1]));
+  const allowed = SECTIONS.flatMap(s => s[1]).filter(k => pages[k] && can(pages[k][1]));
   if (!allowed.includes(key)) key = allowed[0];
   const [title, , build] = pages[key];
   $('#title').textContent = title;
   $('#side').classList.remove('open');
-  $('#nav').replaceChildren(...allowed.map(k => h('a', { href: '#' + k, class: k === key ? 'active' : null }, icon(k), pages[k][0])));
-  $('#view').replaceChildren(h('div', { class: 'empty' }, 'Loading…'));
+  const link = k => h('a', { href: '#' + k, class: k === key ? 'active' : null, title: pages[k][0], 'aria-current': k === key ? 'page' : null }, icon(k), h('span', {}, pages[k][0]));
+  $('#nav').replaceChildren(...SECTIONS.flatMap(([label, keys]) => {
+    const links = keys.map(k => k === 'apidocs' ? h('a', { href: (BASE || '') + '/#api-docs', target: '_blank', rel: 'noopener', title: 'API Documentation' }, icon('docs'), h('span', {}, 'API Documentation')) : allowed.includes(k) ? link(k) : null).filter(Boolean);
+    return links.length ? [h('p', { class: 'section' }, label), ...links] : [];
+  }));
+  $('#view').replaceChildren(skeleton());
   try {
     const content = await build();
     if ($('#title').textContent === title) $('#view').replaceChildren(...content);
@@ -481,6 +642,10 @@ $('#login-form').addEventListener('submit', async e => {
 });
 $('#logout').addEventListener('click', () => run(async () => { try { await api('/logout', {}); } finally { setTokens(null); showLogin(); } }));
 $('#menu').addEventListener('click', () => $('#side').classList.toggle('open'));
+const collapse = on => { document.body.classList.toggle('collapsed', on); $('#collapse').setAttribute('aria-expanded', String(!on)); };
+try { collapse(localStorage.getItem('admin-collapsed') === '1'); } catch { /* unavailable */ }
+$('#collapse').addEventListener('click', () => { const on = !document.body.classList.contains('collapsed'); collapse(on); try { localStorage.setItem('admin-collapsed', on ? '1' : ''); } catch { /* unavailable */ } });
+addEventListener('keydown', e => { if (e.key === 'Escape') $('#side').classList.remove('open'); });
 addEventListener('hashchange', () => { if (me && access) render(); });
 
 let theme = 'dark';
