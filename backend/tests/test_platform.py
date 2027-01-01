@@ -68,6 +68,9 @@ def test_valid_order_and_privacy(api):
     admin = api.get("/api/admin/services", api.admin()).text + api.get("/api/admin/integration", api.admin()).text
     for secret in ("smm-vendor", "KEY-123", "external_id"):
         assert secret not in customer and secret not in admin
+    # Provider details are for administrators only.
+    for field in ("provider_service_id", "provider_name", "provider_category", "cost_per_1000"):
+        assert field not in customer and field in admin
 
 
 def test_order_validation(api):
