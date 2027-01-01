@@ -43,7 +43,7 @@ def run_jobs(cfg):
             orders.sweep_stale(tx)
             tx.all("DELETE FROM rate_limits WHERE window_start < now() - interval '1 day'")
 
-    for job in (stale, lambda: orders.sync_orders(cfg), lambda: orders.sync_refills(cfg), lambda: deposits.verify_pending(cfg),
+    for job in (stale, lambda: orders.sync_orders(cfg), lambda: orders.sync_refills(cfg),
                 lambda: campaigns.run(cfg), lambda: push.deliver_notifications(cfg)):
         try:
             job()
@@ -96,8 +96,9 @@ def health(request):
 def referral_page(request):
     code = re.sub(r"[^A-Z0-9]", "", request.path_params["code"].upper())[:20]
     return HTMLResponse(f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-                        f"<title>AUREVAN SMM invitation</title><body><h1>AUREVAN SMM</h1>"
-                        f"<p>Your referral code:</p><h2>{code}</h2><p><a href='/?ref={code}'>Create your account</a></p>")
+                        f"<title>AUREVAN SMM invitation</title><link rel=icon href=/favicon.png><link rel=stylesheet href=/app.css>"
+                        f"<body><main class=center><img class='logo big' src=/aurevan-logo.png alt='AUREVAN SMM'>"
+                        f"<p>Your referral code:</p><h2>{code}</h2><p><a class=button href='/?ref={code}'>Create your account</a></p></main>")
 
 
 def create_app(cfg=None, connector=None, run_background=True):
@@ -111,16 +112,21 @@ def create_app(cfg=None, connector=None, run_background=True):
     async def lifespan(app):
         db.migrate()
         bootstrap_admin(cfg)
-        task = None
+        tasks = []
         if run_background:
             await run_in_threadpool(telegram.setup, cfg)
-            async def loop():
+            async def every(seconds, job):
                 while True:
-                    await asyncio.sleep(max(cfg.sync_seconds, 15))
-                    await run_in_threadpool(run_jobs, cfg)
-            task = asyncio.create_task(loop())
+                    await asyncio.sleep(seconds)
+                    try:
+                        await run_in_threadpool(job, cfg)
+                    except Exception:
+                        log.exception("background job failed")
+            # Deposits have their own loop so slow provider calls cannot delay wallet credits.
+            tasks = [asyncio.create_task(every(max(cfg.sync_seconds, 15), run_jobs)),
+                     asyncio.create_task(every(20, deposits.verify_pending))]
         yield
-        if task:
+        for task in tasks:
             task.cancel()
 
     routes = [Route("/health", health), Route("/r/{code}", referral_page),
