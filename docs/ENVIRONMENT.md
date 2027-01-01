@@ -22,7 +22,8 @@ Variables**, none in a code file. Locally they are ordinary shell variables.
 | `PUBLIC_BASE_URL` | Referral links; fallback for the above | Recommended | Your Railway `https://` domain |
 
 The receiving address is `USDT_BEP20_RECEIVING_ADDRESS`. A variable named `USDT_BEP20_WALLET_ADDRESS` is not read.
-Payment values saved in the Admin Panel override the variables.
+Payment values saved in **Admin > Settings > Payment settings** override the variables. That screen shows the
+source of each value, has **Test RPC connection**, and **Use Railway variables** removes the saved values.
 
 ## Optional
 | Name | Purpose | Default / source |

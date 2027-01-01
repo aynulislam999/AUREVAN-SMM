@@ -53,6 +53,7 @@ Lists accept `page` and `limit` (max 100). Request bodies are limited to 32 KB.
 | Area | Endpoints |
 |---|---|
 | Telegram | POST /api/v1/auth/telegram `{init_data}`; POST /api/v1/telegram/link `{init_data}`, /telegram/unlink; POST /api/telegram/webhook (Telegram only, secret header) |
+| Payment (admin) | GET, POST /api/admin/payment; POST /api/admin/payment/test, /payment/reset `{password}` |
 | Deposit QR | GET /api/v1/deposits/{id}/qr |
 | Attachment links | GET /api/v1/attachments/{id}/link, then GET /api/v1/files/{token} (5 minutes) |
 | Attachments | POST /api/v1/tickets/{id}/attachments (multipart `file`, 2 MB, PNG/JPEG/WEBP/PDF); GET /api/v1/attachments/{id}; GET /api/admin/attachments/{id} |
