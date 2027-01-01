@@ -16,3 +16,14 @@ email ownership, so confirm the applicant first. Promotions are under **Campaign
 Default and drip-feed (`runs`, `interval`) are supported. Tick drip-feed only on services that support it.
 Custom Comments, Mentions, Comment Likes, Poll, Subscriptions, SEO and Package are not supported: the provider's
 public page documents no parameters for them.
+
+## Pricing Management
+- Priority: individual customer price, then pricing group (a price for that service, else the group discount),
+  then the default selling price. An individual reseller price or markup sits above the group.
+- The default selling price is stored. Synchronisation and saving a markup never change it. Use
+  **Rules > Recalculate** (preview, then apply) or edit a price.
+- If provider cost rises above a stored price the service is flagged "Below cost". Orders are still accepted.
+
+## Other pages
+API Logs (30 days), Reports (CSV, newest 10,000 rows), System Health. A page is listed only when the
+administrator's role allows it: Super Admin, Manager, Finance Admin, Support Agent.

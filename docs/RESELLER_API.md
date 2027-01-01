@@ -119,3 +119,9 @@ A submission with an unknown outcome stays `Pending` until AUREVAN reconciles it
    (see `reason`). `Verifying` means waiting for confirmations.
 
 A wrong network, token or amount is not credited automatically; contact support.
+
+## Self-service portal
+Signed-in customers can apply, create, rotate and revoke keys (password required), set an IP whitelist, add API
+funds and read their request log under **Reseller API** on the website. The same reference is at `/#api-docs`.
+An administrator approves each application. An existing reseller is matched to a customer account by verified
+email, or linked by an administrator.

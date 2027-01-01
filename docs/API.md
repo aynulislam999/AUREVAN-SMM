@@ -60,3 +60,14 @@ Lists accept `page` and `limit` (max 100). Request bodies are limited to 32 KB.
 | Resellers (admin) | /api/admin/resellers, /resellers/usage, /resellers/{id}, /{id}/keys, /{id}/adjust, /{id}/prices, /reseller-keys/{id}/revoke |
 | Campaigns (admin) | /api/admin/campaigns, /{id}/cancel, /{id}/failures |
 | Reseller API | POST /api/v2 (see RESELLER_API.md); GET/POST /reseller application form |
+
+## Added: portal and sessions (signed-in customer)
+- `GET /api/v1/sessions`, `POST /api/v1/sessions/revoke-others`
+- `GET /api/v1/reseller`; `POST /api/v1/reseller/apply`, `/keys`, `/keys/{id}/revoke`, `/ips`
+- `POST /api/v1/reseller/deposits`, `/deposits/{id}/submit`; `GET /api/v1/reseller/deposits/{id}`, `/{id}/qr`
+
+## Added: administrator (permission in brackets)
+- `/api/admin/pricing` and below: overview, default, categories, recalculate, services, bulk, history, preview,
+  groups, users, resellers [pricing.manage]
+- `GET /api/admin/export/{orders|deposits|customers}` [the matching view permission]
+- `GET /api/admin/api-logs` [resellers.manage], `GET /api/admin/system-health` [logs.view]
