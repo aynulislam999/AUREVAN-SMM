@@ -1,45 +1,60 @@
-# Changelog: redesign and deposit fix
+# Changelog
 
-## Deposit fixes
-- Stuck or fake hashes could fill the verifier's batch of 50 and stop every later payment from being credited (reproduced in a test).
-- Saving the admin payment form stored the shown values, which then silently overrode Railway variables.
-- Unreadable saved settings broke `/api/v1/config`; they now fall back to Railway variables and are reported.
-- Pasted spaces, quotes or line breaks in values are ignored; BscScan links are accepted as the hash.
-- A hash not found for 2 hours is rejected and can be resubmitted.
-- Deposits are checked every 20 seconds in their own loop; the deposit screen refreshes itself.
-- Admin: source of each payment value, RPC connection test, reset to Railway variables.
-- Unchanged on purpose: the customer must send the exact amount shown. This stops one customer claiming another's payment.
+## Platform redesign (this update)
+- New navy, cyan and blue design with dark and light themes, collapsible sidebars, skeleton loading, count-up
+  figures and charts. Reduced-motion settings are respected.
+- Pricing Management: stored selling prices that synchronisation never overwrites, global and category markup,
+  per-service manual or markup mode, bulk edit, pricing groups, individual customer prices, preview, history,
+  margin and below-cost warnings.
+- Customer dashboard: deposits, spending, today's orders, 14-day spending chart, recent transactions.
+- Reseller portal and developer documentation on the website; session management; help page.
+- Admin: grouped sidebar, new dashboard figures, provider service details and balance (authorised admins only),
+  user pricing assignment, name edit and activity, reseller linking and groups, API logs, CSV reports, system health.
 
-## Design and branding
-- New navy and teal design for the customer site and Admin Panel; icons; desktop sidebar; new logo.
+## Behaviour changes to know
+- Selling prices no longer follow provider cost automatically. Check the "Selling below cost" filter after syncs.
+- Changing the default markup does not change existing prices until you recalculate.
 
-## Files
-### REPLACE FILE
+## Earlier update (included here)
+- Deposit fixes: stuck hashes no longer block later payments; admin form no longer silently overrides Railway
+  variables; hashes not found for 2 hours can be resubmitted; RPC test; new logo.
+
+## REPLACE FILE
 - `admin/admin.css`
 - `admin/admin.js`
 - `admin/assets/aurevan-logo.png`
 - `admin/index.html`
 - `backend/app/main.py`
 - `backend/app/routes/admin.py`
+- `backend/app/routes/customer.py`
+- `backend/app/routes/extras.py`
 - `backend/app/routes/reseller.py`
+- `backend/app/services/catalog.py`
 - `backend/app/services/deposits.py`
+- `backend/app/services/orders.py`
+- `backend/tests/test_platform.py`
+- `docs/ADMIN_PANEL.md`
 - `docs/API.md`
 - `docs/DATABASE.md`
 - `docs/ENVIRONMENT.md`
+- `docs/RESELLER_API.md`
 - `docs/TEST_REPORT.md`
 - `web/app.css`
 - `web/app.js`
 - `web/aurevan-logo.png`
 - `web/index.html`
 
-### NEW FILE
-- `admin/assets/favicon.png`
-- `backend/app/database/migrations/004_deposit_checks.sql`
-- `backend/tests/test_deposit_fix.py`
-- `web/apple-touch-icon.png`
-- `web/favicon.png`
+## NEW FILE
 - `CHANGELOG.md`
 - `GITHUB_UPDATE.md`
-
-### Removed
-None. The old logo images are overwritten by the new logo at the same paths.
+- `admin/assets/favicon.png`
+- `backend/app/database/migrations/004_deposit_checks.sql`
+- `backend/app/database/migrations/005_pricing_portal.sql`
+- `backend/app/routes/control.py`
+- `backend/app/routes/portal.py`
+- `backend/app/services/pricing.py`
+- `backend/tests/test_deposit_fix.py`
+- `backend/tests/test_pricing_portal.py`
+- `web/apple-touch-icon.png`
+- `web/favicon.png`
+- `web/portal.js`
