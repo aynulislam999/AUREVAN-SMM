@@ -79,6 +79,36 @@ const title = t => h('h3', {}, t);
 const line = (a, b) => h('div', { class: 'line' }, h('span', {}, a), h('b', {}, String(b)));
 const errorText = t => h('p', { class: 'error' }, t);
 const empty = t => h('p', { class: 'muted center' }, t);
+const skeleton = () => h('div', { class: 'stack', 'aria-busy': 'true', 'aria-label': 'Loading' }, [1, 2, 3].map(() => h('div', { class: 'skeleton' })));
+const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+/** A figure that counts up once; the exact value is always what remains on screen. */
+function figure(value, format = String, cls) {
+  const el = h('b', { class: cls }, format(value)), target = Number(value);
+  if (still() || !target) return el;
+  let start;
+  const tick = time => {
+    start = start || time;
+    const done = Math.min(1, (time - start) / 600);
+    el.textContent = done < 1 ? format(Number((target * done).toFixed(Number.isInteger(target) ? 0 : 2))) : format(value);
+    if (done < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  return el;
+}
+/** Bar chart of [label, value] pairs, drawn as SVG. */
+function chart(label, points) {
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg');
+  const max = Math.max(...points.map(p => Number(p[1])), 0);
+  svg.setAttribute('viewBox', `0 0 ${points.length * 10} 60`); svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('class', 'chart'); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', label);
+  points.forEach(([name, value], i) => {
+    const height = max ? Math.max(1, Number(value) / max * 56) : 1;
+    const bar = document.createElementNS(ns, 'rect'), tip = document.createElementNS(ns, 'title');
+    for (const [k, v] of Object.entries({ x: i * 10 + 2, y: 60 - height, width: 6, height, rx: 1.5 })) bar.setAttribute(k, v);
+    tip.textContent = `${name}: ${value}`; bar.append(tip); svg.append(bar);
+  });
+  return card(h('div', { class: 'line' }, h('span', {}, label), h('b', {}, points.length ? `${points[0][0]} to ${points[points.length - 1][0]}` : '')), svg);
+}
 function usd(v) {
   if (v === null || v === undefined || v === '' || isNaN(Number(v))) return '—';
   const n = Number(v), fixed = Math.abs(n).toFixed(6).replace(/(\.\d\d\d*?)0+$/, '$1');
@@ -110,7 +140,7 @@ function action(label, fn, cls) {
 
 /** Loads one resource with loading, error and retry states. */
 function load(path, render) {
-  const box = h('div', { class: 'stack' }, empty('Loading…'));
+  const box = h('div', { class: 'stack' }, skeleton());
   const run = async () => {
     try {
       const data = await api(path);
@@ -165,6 +195,8 @@ const copyButton = (label, value) => h('button', { type: 'button', class: 'secon
 
 /* ---------- Icons and badges ---------- */
 const ICONS = {
+  code: 'M8 9l-5 3 5 3M16 9l5 3-5 3M14 5l-4 14', shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z', panel: 'M4 5h16v14H4zM9 5v14',
+  sun: 'M12 16a4 4 0 100-8 4 4 0 000 8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19',
   home: 'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10', grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z', plus: 'M12 5v14M5 12h14',
   list: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', wallet: 'M3 7h15a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2h11M16 13.5h.01',
   bell: 'M6 16V11a6 6 0 1112 0v5l2 2H4zM10 21h4', user: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0', help: 'M4 5h16v11H9l-5 4z',
@@ -295,13 +327,17 @@ const screens = {
   home: ['AUREVAN SMM', () => [
     tg && config.telegram_enabled && telegramPrompt(),
     load('/dashboard', d => [
-      h('div', { class: 'card hero' }, muted('Available balance'), h('div', { class: 'money' }, usd(d.balance)),
+      h('div', { class: 'card hero' }, muted('Welcome back · Main balance'), figure(d.balance, usd, 'money'),
         h('div', { class: 'actions' }, h('a', { class: 'button', href: '#funds' }, 'Add funds'), h('a', { class: 'button secondary', href: '#new' }, 'New order'))),
-      h('div', { class: 'stats' }, [['Total', d.total_orders], ['Done', d.completed], ['Pending', d.pending], ['Active', d.processing]].map(([k, v]) => card(h('b', {}, String(v)), muted(k)))),
-      h('div', { class: 'quick' }, [['support', 'Support', 'help'], ['transactions', 'History', 'swap'], ['referrals', 'Referrals', 'gift'], ['notifications', `Alerts (${d.unread_notifications})`, 'bell']]
+      h('div', { class: 'stats' }, [['Total deposits', d.total_deposits, usd], ['Total spending', d.total_spending, usd], ['Today’s orders', d.today_orders], ['Total orders', d.total_orders],
+        ['Pending', d.pending], ['Active', d.processing], ['Completed', d.completed]].map(([k, v, format]) => card(figure(v, format), muted(k)))),
+      h('div', { class: 'quick' }, [['support', 'Support', 'help'], ['transactions', 'History', 'swap'], ['referrals', 'Referrals', 'gift'], ['api', 'API', 'code'], ['notifications', `Alerts (${d.unread_notifications})`, 'bell']]
         .map(([to, t, name]) => h('a', { href: '#' + to }, icon(name), t))),
       d.announcements.map(a => card(muted(a.kind[0].toUpperCase() + a.kind.slice(1)), title(a.title), h('p', {}, a.body))),
       h('h3', { class: 'section' }, 'Recent orders'), d.recent_orders.length ? d.recent_orders.map(orderRow) : empty('You have no orders yet.'),
+      chart('Spending, last 14 days (USD)', d.daily_spending.map(x => [x.day, Number(x.amount)])),
+      h('h3', { class: 'section' }, 'Recent transactions'), d.recent_transactions.length
+        ? card(d.recent_transactions.map(t => line(t.description, usd(t.amount)))) : empty('No transactions yet.'),
       h('h3', { class: 'section' }, 'Popular services'), d.popular_services.length ? d.popular_services.map(serviceRow) : empty('Services will appear here soon.'),
     ]),
   ]],
@@ -411,7 +447,8 @@ const screens = {
     const done = h('p', { class: 'note', hidden: true }, 'Password changed.');
     return [card(line('Email', p.email), line('Referral code', p.referral_code), name.el, action('Save name', async () => { await post('/profile', { name: name.value }); await reload(); })),
       menu([['funds', 'Add funds', 'wallet'], ['transactions', 'Transactions', 'swap'], ['support', 'Support', 'help'], ['referrals', 'Referrals', 'gift'],
-        ['rewards', 'Rewards', 'star'], ['notifications', 'Notifications', 'bell'], ['settings', 'Settings', 'cog']]),
+        ['rewards', 'Rewards', 'star'], ['notifications', 'Notifications', 'bell'], ['api', 'Reseller API', 'code'], ['sessions', 'Active sessions', 'shield'],
+        ['help', 'Help center', 'help'], ['settings', 'Settings', 'cog']]),
       card(title('Change password'), current.el, next.el, action('Change password', async () => {
         await post('/profile/password', { current_password: current.input.value, new_password: next.input.value });
         current.value = ''; next.value = ''; done.hidden = false;
@@ -520,24 +557,24 @@ function qr(rows) {
 
 const step = (n, text) => h('div', { class: 'step' }, h('b', {}, String(n)), h('h3', {}, text));
 
-function depositDetail(id) {
-  return [h('a', { class: 'button secondary', href: '#funds' }, 'All deposits'), load('/deposits/' + id, (d, reload) => {
+function depositDetail(id, base = '/deposits', back = '#funds') {
+  return [h('a', { class: 'button secondary', href: back }, 'All deposits'), load(base + '/' + id, (d, reload) => {
     const hash = field('Transaction hash (0x…) or BscScan link', { autocomplete: 'off', maxlength: 200 });
     const open = ['Pending', 'Rejected', 'Failed'].includes(d.status);
     const status = card(h('div', { class: 'line' }, h('span', {}, 'Status'), badge(d.status)), d.reason && h('p', {}, d.reason),
       d.status === 'Confirmed' && line('Credited', usd(d.credited_amount)), d.tx_hash && muted(d.tx_hash));
     if (d.status === 'Verifying') {
       // Check again by itself while this screen stays open.
-      setTimeout(() => { if (status.isConnected && location.hash === '#funds/' + id) reload(); }, 10000);
+      setTimeout(() => { if (status.isConnected && location.hash === `${back}/${id}`) reload(); }, 10000);
     }
     return [status,
       open && [
         card(step(1, 'Send this exact amount'), h('div', { class: 'amount' }, `${d.pay_amount} USDT`), copyButton('Copy amount', d.pay_amount),
           h('p', { class: 'warning' }, 'USDT on BNB Smart Chain (BEP20) only. The address must RECEIVE exactly this amount, including every decimal. If your exchange takes a fee, add it on top.')),
-        card(step(2, 'To this address'), load(`/deposits/${id}/qr`, q => qr(q.rows)), h('p', { class: 'address' }, d.receiving_address), copyButton('Copy address', d.receiving_address)),
+        card(step(2, 'To this address'), load(`${base}/${id}/qr`, q => qr(q.rows)), h('p', { class: 'address' }, d.receiving_address), copyButton('Copy address', d.receiving_address)),
         card(step(3, 'Paste the transaction hash'), hash.el, action('Verify payment', async () => {
           if (!/0x[0-9a-fA-F]{64}/.test(hash.value)) throw new ApiError('invalid', 'Enter the full transaction hash (66 characters, starting with 0x)');
-          await post(`/deposits/${id}/submit`, { tx_hash: hash.value }); await reload();
+          await post(`${base}/${id}/submit`, { tx_hash: hash.value }); await reload();
         }))],
       d.status === 'Verifying' && [muted('Verification continues automatically. Your wallet is credited once the payment has enough confirmations.'), h('button', { class: 'secondary', onclick: reload }, 'Check again')]];
   })];
@@ -595,7 +632,7 @@ function render() {
   const key = Object.hasOwn(screens, name) ? name : 'home';
   const [heading, build] = screens[key];
   const id = key === 'page' ? arg : /^\d{1,15}$/.test(arg || '') ? arg : '';
-  if (['service', 'order', 'ticket'].includes(key) && !id) { location.hash = '#home'; return; }
+  if (['service', 'order', 'ticket', 'api-deposit'].includes(key) && !id) { location.hash = '#home'; return; }
   const isTab = TABS.includes(key) && !id;
   $('#top').hidden = false;
   $('#title').textContent = heading;
@@ -618,6 +655,10 @@ async function loadConfig() {
 }
 
 async function boot() {
+  $('#theme-toggle').addEventListener('click', () => { store.set('theme', document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'); applyTheme(); });
+  const collapse = on => document.body.classList.toggle('collapsed', on);
+  collapse(store.get('collapsed') === '1');
+  $('#collapse').addEventListener('click', () => { const on = !document.body.classList.contains('collapsed'); collapse(on); store.set('collapsed', on ? '1' : ''); });
   document.querySelectorAll('[data-icon]').forEach(el => el.prepend(icon(el.dataset.icon)));
   // Telegram passes launch data in the URL fragment; the SDK has read it by now.
   if (location.hash.startsWith('#tgWebApp')) history.replaceState(null, '', location.pathname + location.search);
