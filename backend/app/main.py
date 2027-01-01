@@ -16,6 +16,7 @@ from starlette.staticfiles import StaticFiles
 from .core import Config, audit, hash_password
 from .database import db
 from .routes import admin, auth, customer, extras, reseller
+from .routes import control, portal
 from .routes import telegram as telegram_routes
 from .routes.common import reply
 from .services import campaigns, deposits, orders, push, telegram
@@ -41,6 +42,7 @@ def run_jobs(cfg):
     def stale():
         with db.transaction() as tx:
             orders.sweep_stale(tx)
+            tx.all("DELETE FROM reseller_requests WHERE created_at < now() - interval '30 days'")
             tx.all("DELETE FROM rate_limits WHERE window_start < now() - interval '1 day'")
 
     for job in (stale, lambda: orders.sync_orders(cfg), lambda: orders.sync_refills(cfg),
@@ -131,7 +133,7 @@ def create_app(cfg=None, connector=None, run_background=True):
 
     routes = [Route("/health", health), Route("/r/{code}", referral_page),
               *auth.ROUTES, *customer.ROUTES, *admin.ROUTES,
-              *extras.ROUTES, *reseller.ROUTES, *telegram_routes.ROUTES,
+              *extras.ROUTES, *reseller.ROUTES, *portal.ROUTES, *control.ROUTES, *telegram_routes.ROUTES,
               Route("/api/{rest:path}", lambda r: reply({"error": {"code": "not_found", "message": "Not found"}}, 404)),
               Route("/admin", lambda r: RedirectResponse("/admin/"))]
     root = Path(__file__).resolve().parent.parent
