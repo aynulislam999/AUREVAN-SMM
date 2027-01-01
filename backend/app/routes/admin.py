@@ -7,7 +7,7 @@ from ..core import (DEFAULTS, DUMMY_HASH, ApiError, audit, authenticate, check_p
                     integer, new_session, notify, now, password_of, put_setting, rate_limit, rotate_session, set_secret,
                     setting, text)
 from ..database import db
-from ..services import catalog, deposits, mailer, orders, provider, push, wallet
+from ..services import catalog, deposits, mailer, orders, pricing, provider, push, wallet
 from .common import route
 
 B = "/api/admin"
@@ -141,6 +141,12 @@ def dashboard(tx, req, aid):
         "sales": money_row["sales"], "gross_margin": money_row["margin"].quantize(Decimal("0.000001")),
         "daily": tx.all("SELECT created_at::date::text AS day, count(*) AS orders, COALESCE(SUM(charge-refunded),0) AS sales "
                         "FROM orders WHERE created_at>=%s GROUP BY 1 ORDER BY 1", since),
+        "failed": status.get("Failed", 0),
+        "provider_cost": money_row["sales"] - money_row["margin"].quantize(Decimal("0.000001")),
+        "api_revenue": tx.val("SELECT COALESCE(SUM(charge-refunded),0) FROM orders WHERE reseller_id IS NOT NULL AND status<>'Failed' AND created_at>=%s", since),
+        "order_status": status,
+        "daily_deposits": tx.all("SELECT created_at::date::text AS day, SUM(amount) AS amount FROM (SELECT type, amount, created_at FROM wallet_transactions UNION ALL "
+                                 "SELECT type, amount, created_at FROM reseller_transactions) t WHERE type='deposit' AND created_at>=%s GROUP BY 1 ORDER BY 1", since),
         "needs_review": tx.val("SELECT count(*) FROM orders WHERE sync_problem IS NOT NULL"),
         "ledger_mismatches": len(wallet.mismatches(tx)) + len(wallet.reseller_mismatches(tx)),
         "recent": tx.all("SELECT action, target, actor_kind, created_at FROM audit_logs ORDER BY id DESC LIMIT 12"),
@@ -156,13 +162,15 @@ def customers(tx, req, aid):
 
 def customer(tx, req, aid):
     uid = _id(req)
-    u = tx.one("SELECT u.id, u.email, u.name, u.status, u.can_order, u.can_deposit, u.referral_code, w.balance, u.created_at "
+    u = tx.one("SELECT u.id, u.email, u.name, u.status, u.can_order, u.can_deposit, u.referral_code, u.pricing_group_id, w.balance, u.created_at "
                "FROM users u JOIN wallets w ON w.user_id=u.id WHERE u.id=%s", uid)
     if not u:
         raise ApiError(404, "not_found", "Customer not found")
     u["orders"] = tx.all("SELECT id, service_name, charge, status, created_at FROM orders WHERE user_id=%s ORDER BY id DESC LIMIT 50", uid)
     u["deposits"] = tx.all("SELECT id, pay_amount, status, tx_hash, created_at FROM deposits WHERE user_id=%s ORDER BY id DESC LIMIT 50", uid)
     u["ledger"] = tx.all("SELECT id, type, amount, balance_after, description, admin_id, created_at FROM wallet_transactions WHERE user_id=%s ORDER BY id DESC LIMIT 100", uid)
+    u["activity"] = tx.all("SELECT action, target, ip, created_at FROM audit_logs WHERE actor_kind='user' AND actor_id=%s ORDER BY id DESC LIMIT 50", uid)
+    u["api_access"] = tx.one("SELECT id, status FROM resellers WHERE user_id=%s", uid)
     u["referred"] = tx.all("SELECT u.email, r.blocked, r.flag, r.created_at FROM referrals r JOIN users u ON u.id=r.referee_id WHERE r.referrer_id=%s LIMIT 50", uid)
     return u
 
@@ -178,6 +186,8 @@ def customer_update(tx, req, aid):
         tx.all("UPDATE users SET status=%s WHERE id=%s", status, uid)
         if status == "suspended":
             tx.all("UPDATE sessions SET revoked_at=now() WHERE kind='user' AND subject_id=%s", uid)
+    if "name" in req.body:
+        tx.all("UPDATE users SET name=%s WHERE id=%s", text(req.body, "name", 1, 100), uid)
     for flag in ("can_order", "can_deposit"):
         if flag in req.body:
             tx.all(f"UPDATE users SET {flag}=%s WHERE id=%s", req.body[flag] is True, uid)
@@ -266,9 +276,14 @@ def order_action(req, aid):
 def service_list(tx, req, aid):
     where, params = _search(req, "s.display_name", "c.name", "s.id")
     markup = setting(tx, "default_markup_percent")
+    provider_view = tx.one("SELECT 1 AS x FROM role_permissions p JOIN admins a ON a.role=p.role "
+                           "WHERE a.id=%s AND p.permission IN ('pricing.manage','integration.manage')", aid)
     rows = tx.all(f"SELECT s.*, c.name AS category FROM services s JOIN categories c ON c.id=s.category_id WHERE {where} ORDER BY s.id {_page(req)}", *params)
     for s in rows:
-        s.pop("external_id")
+        s["provider_service_id"] = s.pop("external_id")
+        if not provider_view:
+            for key in ("provider_service_id", "provider_name", "provider_category"):
+                s.pop(key)
         s["price_per_1000"] = catalog.price_per_1000(s, markup)
         s["margin_per_1000"] = s["price_per_1000"] - s["cost_per_1000"]
         s["orderable"] = s["service_type"] in catalog.ORDER_FIELDS
@@ -298,7 +313,7 @@ def _service_changes(body):
     return changes
 
 
-def _apply(tx, sid, changes):
+def _apply(tx, sid, changes, aid=None):
     s = tx.one("SELECT * FROM services WHERE id=%s FOR UPDATE", sid)
     if not s:
         raise ApiError(404, "not_found", "Service not found")
@@ -313,11 +328,14 @@ def _apply(tx, sid, changes):
     if changes:
         sets = ", ".join(f"{k}=%s" for k in changes)  # keys come only from _service_changes
         tx.all(f"UPDATE services SET {sets}, updated_at=now() WHERE id=%s", *changes.values(), sid)
+    # Prices are recalculated only when an administrator edits a pricing field.
+    if {"markup_percent", "markup_fixed", "price_override"} & changes.keys():
+        pricing.store(tx, sid, aid)
 
 
 def service_update(tx, req, aid):
     changes = _service_changes(req.body)
-    _apply(tx, _id(req), changes)
+    _apply(tx, _id(req), changes, aid)
     _log(tx, req, aid, "service.update", _id(req), json.dumps(req.body)[:500])
     return {"ok": True}
 
@@ -331,7 +349,7 @@ def service_bulk(tx, req, aid):
     if not changes:
         raise ApiError(422, "invalid", "Nothing to change")
     for sid in ids:
-        _apply(tx, integer(sid, "id", 1), dict(changes))
+        _apply(tx, integer(sid, "id", 1), dict(changes), aid)
     _log(tx, req, aid, "service.bulk_update", len(ids), json.dumps(req.body.get("changes"))[:500])
     return {"updated": len(ids)}
 
@@ -581,8 +599,9 @@ def integration_status(tx, req, aid):
 
 def integration_check(req, aid):
     try:
-        provider.call(req.cfg, "balance")
-        return {"connected": True}
+        data = provider.call(req.cfg, "balance")
+        data = data if isinstance(data, dict) else {}
+        return {"connected": True, "balance": str(data.get("balance", ""))[:30], "currency": str(data.get("currency", ""))[:8]}
     except provider.ProviderError as e:
         return {"connected": False, "reason": e.code}
 

@@ -5,7 +5,7 @@ from reportlab.graphics.barcode import qrencoder
 
 from ..core import (ApiError, authenticate, check_password, hash_password, integer, password_of, rate_limit, setting, text)
 from ..database import db
-from ..services import catalog, deposits, orders, rewards, telegram
+from ..services import catalog, deposits, orders, pricing, rewards, telegram
 from .common import route
 
 B = "/api/v1"
@@ -61,11 +61,12 @@ def config(req):
                 "telegram_enabled": telegram.configured(req.cfg)}
 
 
-def _services(tx, where="", params=(), tail="ORDER BY c.sort, s.sort, s.id LIMIT 100"):
+def _services(tx, uid, where="", params=(), tail="ORDER BY c.sort, s.sort, s.id LIMIT 100"):
     markup = setting(tx, "default_markup_percent")
     rows = tx.all("SELECT s.*, c.name AS category FROM services s JOIN categories c ON c.id=s.category_id "
                   f"WHERE s.enabled AND s.available AND c.active {where} {tail}", *params)
-    return [catalog.public_view(s, markup) for s in rows]
+    book = pricing.Book(tx, uid)
+    return [catalog.public_view(s, markup, book.price(s)) for s in rows]
 
 
 def dashboard(tx, req, uid):
@@ -75,8 +76,16 @@ def dashboard(tx, req, uid):
         "total_orders": sum(counts.values()), "completed": counts.get("Completed", 0),
         "pending": counts.get("Pending", 0),
         "processing": counts.get("Processing", 0) + counts.get("In Progress", 0),
+        "total_deposits": tx.val("SELECT COALESCE(SUM(amount),0) FROM wallet_transactions WHERE user_id=%s AND type='deposit'", uid),
+        "total_spending": tx.val("SELECT COALESCE(-SUM(amount),0) FROM wallet_transactions WHERE user_id=%s AND type IN ('order_payment','refund')", uid),
+        "today_orders": tx.val("SELECT count(*) FROM orders WHERE user_id=%s AND created_at >= date_trunc('day', now())", uid),
+        "daily_spending": tx.all("SELECT to_char(d.day,'MM-DD') AS day, COALESCE(-SUM(t.amount),0) AS amount "
+                                 "FROM generate_series(CURRENT_DATE - 13, CURRENT_DATE, interval '1 day') AS d(day) "
+                                 "LEFT JOIN wallet_transactions t ON t.user_id=%s AND t.type IN ('order_payment','refund') "
+                                 "AND t.created_at >= d.day AND t.created_at < d.day + interval '1 day' GROUP BY d.day ORDER BY d.day", uid),
+        "recent_transactions": tx.all("SELECT type, amount, description, created_at FROM wallet_transactions WHERE user_id=%s ORDER BY id DESC LIMIT 5", uid),
         "recent_orders": tx.all(f"SELECT {orders.CUSTOMER_COLUMNS} FROM orders WHERE user_id=%s ORDER BY id DESC LIMIT 5", uid),
-        "popular_services": _services(tx, tail="ORDER BY s.featured DESC, (SELECT count(*) FROM orders o WHERE o.service_id=s.id) DESC, s.id LIMIT 6"),
+        "popular_services": _services(tx, uid, tail="ORDER BY s.featured DESC, (SELECT count(*) FROM orders o WHERE o.service_id=s.id) DESC, s.id LIMIT 6"),
         "announcements": tx.all("SELECT n.kind, n.title, n.body, n.created_at FROM notifications n WHERE n.user_id IS NULL "
                                 f"AND n.kind IN ('announcement','promotion','maintenance') AND {WANTED} ORDER BY n.id DESC LIMIT 5", uid),
         "unread_notifications": tx.val(
@@ -102,11 +111,11 @@ def services(tx, req, uid):
     for flag in ("refill", "cancel"):
         if req.query.get(flag) == "true":
             where += f" AND s.{flag}"
-    return {"items": _services(tx, where, params, f"ORDER BY c.sort, s.sort, s.id LIMIT {limit} OFFSET {offset}")}
+    return {"items": _services(tx, uid, where, params, f"ORDER BY c.sort, s.sort, s.id LIMIT {limit} OFFSET {offset}")}
 
 
 def service(tx, req, uid):
-    items = _services(tx, "AND s.id=%s", [_id(req)])
+    items = _services(tx, uid, "AND s.id=%s", [_id(req)])
     if not items:
         raise ApiError(404, "not_found", "This service is not available")
     return items[0]

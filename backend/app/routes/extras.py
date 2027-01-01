@@ -169,6 +169,11 @@ def reseller_update(tx, req, aid):
     if not tx.one("SELECT 1 AS x FROM resellers WHERE id=%s FOR UPDATE", rid):
         raise ApiError(404, "not_found", "Reseller not found")
     changes = {}
+    if b.get("user_email"):
+        uid = tx.val("SELECT id FROM users WHERE email=%s", str(b["user_email"]).strip().lower())
+        if not uid or tx.one("SELECT 1 AS x FROM resellers WHERE user_id=%s AND id<>%s", uid, rid):
+            raise ApiError(422, "invalid", "No such customer, or that customer already has API access")
+        changes["user_id"] = uid
     if "status" in b:
         if b["status"] not in ("active", "suspended", "rejected"):
             raise ApiError(422, "invalid", "Invalid status")

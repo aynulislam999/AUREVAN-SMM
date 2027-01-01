@@ -1,0 +1,172 @@
+"""The signed-in customer's API access (reseller portal) and session list."""
+import ipaddress
+import secrets
+
+from ..core import ApiError, audit, check_password, rate_limit, text
+from ..database import db
+from ..services import deposits
+from .common import route
+from .customer import B, authed, get, post
+from .reseller import key_hash
+
+ORDERS = ("SELECT id, service_name, quantity, charge, refunded, status, created_at FROM orders "
+          "WHERE reseller_id=%s ORDER BY id DESC LIMIT 50")
+
+
+def _mine(tx, uid, active=False):
+    r = tx.one("SELECT r.*, w.balance FROM resellers r JOIN reseller_wallets w ON w.reseller_id=r.id WHERE r.user_id=%s", uid)
+    if not r:
+        raise ApiError(404, "no_api_access", "You do not have API access yet")
+    if active and r["status"] != "active":
+        raise ApiError(403, "not_active", "Your API access is not active")
+    return r
+
+
+def _confirm(tx, req, uid):
+    if not check_password(str(req.body.get("password", ""))[:128], tx.val("SELECT password_hash FROM users WHERE id=%s", uid)):
+        raise ApiError(403, "bad_password", "Enter your account password")
+
+
+def overview(tx, req, uid):
+    u = tx.one("SELECT email, email_verified FROM users WHERE id=%s", uid)
+    # An earlier application is linked only when the customer has proved they own the address.
+    if u["email_verified"]:
+        tx.all("UPDATE resellers SET user_id=%s WHERE email=%s AND user_id IS NULL "
+               "AND NOT EXISTS (SELECT 1 FROM resellers WHERE user_id=%s)", uid, u["email"], uid)
+    r = tx.one("SELECT r.*, w.balance FROM resellers r JOIN reseller_wallets w ON w.reseller_id=r.id WHERE r.user_id=%s", uid)
+    if not r:
+        return {"status": "none"}
+    rid = r["id"]
+    totals = tx.one("SELECT count(*) AS orders, COALESCE(SUM(charge-refunded),0) AS spending FROM orders "
+                    "WHERE reseller_id=%s AND status<>'Failed'", rid)
+    return {
+        "status": r["status"], "name": r["name"], "balance": r["balance"], "allowed_ips": r["allowed_ips"],
+        "rate_per_minute": r["rate_per_minute"], "daily_order_limit": r["daily_order_limit"],
+        "daily_spend_limit": r["daily_spend_limit"], "total_orders": totals["orders"], "total_spending": totals["spending"],
+        "keys": tx.all("SELECT id, prefix, created_at, last_used_at, revoked_at FROM reseller_keys WHERE reseller_id=%s ORDER BY id DESC LIMIT 10", rid),
+        "usage": tx.all("SELECT day::text AS day, SUM(calls) AS calls, SUM(errors) AS errors FROM reseller_usage "
+                        "WHERE reseller_id=%s AND day > CURRENT_DATE - 14 GROUP BY day ORDER BY day", rid),
+        "orders": tx.all(ORDERS, rid),
+        "transactions": tx.all("SELECT type, amount, balance_after, description, created_at FROM reseller_transactions "
+                               "WHERE reseller_id=%s ORDER BY id DESC LIMIT 50", rid),
+        "requests": tx.all("SELECT action, ok, code, ip, created_at FROM reseller_requests WHERE reseller_id=%s ORDER BY id DESC LIMIT 50", rid),
+        "deposits": tx.all("SELECT id, pay_amount, status, created_at FROM deposits WHERE reseller_id=%s ORDER BY id DESC LIMIT 20", rid),
+    }
+
+
+def apply(tx, req, uid):
+    rate_limit(f"api-apply:{uid}", 5, 3600)
+    u = tx.one("SELECT email FROM users WHERE id=%s", uid)
+    if tx.one("SELECT 1 AS x FROM resellers WHERE user_id=%s OR email=%s", uid, u["email"]):
+        raise ApiError(409, "exists", "An application already exists for this email. Contact support if you cannot see it.")
+    rid = tx.val("INSERT INTO resellers(name,email,website,description,user_id) VALUES (%s,%s,%s,%s,%s) RETURNING id",
+                 text(req.body, "name", 2, 80), u["email"], text(req.body, "website", 0, 200),
+                 text(req.body, "description", 0, 1000), uid)
+    tx.all("INSERT INTO reseller_wallets(reseller_id) VALUES (%s)", rid)
+    audit(tx, "user", uid, "reseller.apply", rid, None, req.ip)
+    return {"status": "pending"}
+
+
+def key_create(tx, req, uid):
+    rate_limit(f"api-key:{uid}", 10, 3600)
+    r = _mine(tx, uid, active=True)
+    _confirm(tx, req, uid)
+    tx.all("SELECT id FROM resellers WHERE id=%s FOR UPDATE", r["id"])
+    if req.body.get("rotate") is True:
+        tx.all("UPDATE reseller_keys SET revoked_at=now() WHERE reseller_id=%s AND revoked_at IS NULL", r["id"])
+    if tx.val("SELECT count(*) FROM reseller_keys WHERE reseller_id=%s AND revoked_at IS NULL", r["id"]) >= 3:
+        raise ApiError(409, "too_many", "Revoke a key first (maximum 3 active)")
+    key = "aur_" + secrets.token_urlsafe(32)
+    tx.all("INSERT INTO reseller_keys(reseller_id,prefix,key_hash) VALUES (%s,%s,%s)", r["id"], key[:10], key_hash(key))
+    audit(tx, "user", uid, "reseller.key_create", r["id"], key[:10], req.ip)
+    return {"key": key}
+
+
+def key_revoke(tx, req, uid):
+    r = _mine(tx, uid)
+    _confirm(tx, req, uid)
+    tx.all("UPDATE reseller_keys SET revoked_at=now() WHERE id=%s AND reseller_id=%s AND revoked_at IS NULL",
+           int(req.path["id"]) if req.path["id"].isdigit() else 0, r["id"])
+    audit(tx, "user", uid, "reseller.key_revoke", r["id"], req.path["id"], req.ip)
+    return {"ok": True}
+
+
+def ips(tx, req, uid):
+    r = _mine(tx, uid, active=True)
+    _confirm(tx, req, uid)
+    value = text(req.body, "allowed_ips", 0, 1000)
+    try:
+        [ipaddress.ip_network(x.strip(), strict=False) for x in value.split(",") if x.strip()]
+    except ValueError:
+        raise ApiError(422, "invalid", "Use IP addresses or CIDR ranges, comma separated")
+    tx.all("UPDATE resellers SET allowed_ips=%s WHERE id=%s", value, r["id"])
+    audit(tx, "user", uid, "reseller.ips", r["id"], value[:300], req.ip)
+    return {"allowed_ips": value}
+
+
+def _id(req):
+    return int(req.path["id"]) if req.path["id"].isdigit() and len(req.path["id"]) < 16 else 0
+
+
+def deposit_create(req):
+    with db.transaction() as tx:
+        uid = req.uid
+        rid = _mine(tx, uid, active=True)["id"]
+    rate_limit(f"deposit:r{rid}", 20, 3600)
+    return deposits.create(req.cfg, None, req.body.get("amount"), reseller_id=rid)
+
+
+def deposit_submit(req):
+    with db.transaction() as tx:
+        rid = _mine(tx, req.uid, active=True)["id"]
+    return deposits.submit(req.cfg, None, _id(req), req.body.get("tx_hash"), reseller_id=rid)
+
+
+def deposit_get(tx, req, uid):
+    return deposits.view(tx, _id(req), None, _mine(tx, uid)["id"])
+
+
+def deposit_qr(tx, req, uid):
+    from reportlab.graphics.barcode import qrencoder
+    address = deposit_get(tx, req, uid)["receiving_address"]
+    code = qrencoder.QRCode(None, qrencoder.QRErrorCorrectLevel.M)
+    code.addData(address)
+    code.make()
+    size = code.getModuleCount()
+    return {"rows": ["".join("1" if code.isDark(r, c) else "0" for c in range(size)) for r in range(size)]}
+
+
+def sessions(tx, req, uid):
+    rows = tx.all("SELECT id, ip, created_at, expires_at FROM sessions WHERE kind='user' AND subject_id=%s "
+                  "AND revoked_at IS NULL AND expires_at>now() ORDER BY id DESC LIMIT 30", uid)
+    for row in rows:
+        row["current"] = str(row["id"]) == str(req.sid)
+    return {"items": rows}
+
+
+def revoke_others(tx, req, uid):
+    tx.all("UPDATE sessions SET revoked_at=now() WHERE kind='user' AND subject_id=%s AND id<>%s AND revoked_at IS NULL", uid, req.sid)
+    return {"ok": True}
+
+
+def outside_transaction(fn):
+    """Authenticate first, then run without holding a transaction (the handler calls the blockchain)."""
+    def check(tx, req, uid):
+        req.uid = uid
+    first = authed(check)
+
+    def handler(req):
+        first(req)
+        return fn(req)
+    return handler
+
+
+P = "/reseller"
+ROUTES = [
+    get("/sessions", sessions), post("/sessions/revoke-others", revoke_others),
+    get(P, overview), post(P + "/apply", apply), post(P + "/keys", key_create), post(P + "/keys/{id}/revoke", key_revoke),
+    post(P + "/ips", ips),
+    route(B + P + "/deposits", "POST", outside_transaction(deposit_create)),
+    route(B + P + "/deposits/{id}/submit", "POST", outside_transaction(deposit_submit)),
+    get(P + "/deposits/{id}", deposit_get), get(P + "/deposits/{id}/qr", deposit_qr),
+]

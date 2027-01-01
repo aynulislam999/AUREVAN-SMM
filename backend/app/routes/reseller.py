@@ -45,6 +45,8 @@ def authenticate(key, ip):
                    "WHERE k.key_hash=%s AND k.revoked_at IS NULL", key_hash(str(key or "")))
         if not r:
             raise ApiError(401, "invalid_key", "Invalid API key")
+        if r["user_id"] and tx.val("SELECT status FROM users WHERE id=%s", r["user_id"]) != "active":
+            raise ApiError(403, "suspended", "This reseller account is not active")
         if r["status"] != "active":
             raise ApiError(403, "suspended", "This reseller account is not active")
         if not ip_allowed(r["allowed_ips"], ip):
@@ -231,8 +233,13 @@ def _usage(rid, action, failed):
                rid, action, int(failed))
 
 
+def _record(rid, action, code, ip):
+    with db.transaction() as tx:
+        tx.all("INSERT INTO reseller_requests(reseller_id,action,ok,code,ip) VALUES (%s,%s,%s,%s,%s)", rid, action, code is None, code, ip)
+
+
 def handle(cfg, form, ip):
-    reseller, action, failed = None, str(form.get("action") or ""), True
+    reseller, action, failed, code = None, str(form.get("action") or ""), True, None
     try:
         reseller = authenticate(form.get("key"), ip)
         if action not in ACTIONS:
@@ -241,13 +248,17 @@ def handle(cfg, form, ip):
         failed = False
         return result
     except ApiError as e:
+        code = e.code
         return {"error": e.message, "code": e.code}
     except Exception:
+        code = "server_error"
         log.exception("reseller api error action=%r", action[:30])
         return {"error": "Something went wrong. Check order status before retrying.", "code": "server_error"}
     finally:
         if reseller:
-            _usage(reseller["id"], action if action in ACTIONS else "unknown", failed)
+            name = action if action in ACTIONS else "unknown"
+            _usage(reseller["id"], name, failed)
+            _record(reseller["id"], name, code, ip)
 
 
 async def v2(request):
