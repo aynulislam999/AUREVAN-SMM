@@ -147,7 +147,7 @@ function list({ path, columns, filters = [], search = true, extra }) {
   const bar = h('div', { class: 'toolbar' },
     search && h('input', { type: 'search', placeholder: 'Search…', onchange: e => { state.q = e.target.value; state.page = 1; load(); } }),
     filters.map(([name, options]) => h('select', { onchange: e => { state[name] = e.target.value; state.page = 1; load(); } }, options.map(([v, t]) => h('option', { value: v }, t)))),
-    extra && extra(load));
+    extra && extra(load, state));
   load();
   return [bar, holder, pager];
 }
@@ -227,15 +227,15 @@ const pages = {
   services: ['Services', 'services.manage', () => {
     const selected = new Set();
     return list({ path: '/services',
-      extra: reload => [button('Bulk update', () => openModal(`Update ${selected.size} services`, form(
+      extra: (reload, state) => [...selectButtons('/services', selected, reload, state), button('Bulk update', () => selected.size ? openModal(`Update ${selected.size} services`, form(
         [['markup_percent', 'Markup % (blank keeps)', 'number'], ['markup_fixed', 'Fixed markup per 1000 (blank keeps)', 'number'], ['enabled', 'Availability', 'select', '', [['', 'Keep'], ['yes', 'Enable'], ['no', 'Disable']]]], 'Apply', async v => {
           const changes = {};
           if (v.markup_percent !== '') changes.markup_percent = v.markup_percent;
           if (v.markup_fixed !== '') changes.markup_fixed = v.markup_fixed;
           if (v.enabled) changes.enabled = v.enabled === 'yes';
-          await api('/services/bulk', { ids: [...selected], changes }); selected.clear(); $('#modal').close(); reload();
-        }))), button('Categories', categoriesModal)],
-      columns: reload => [['', r => h('input', { type: 'checkbox', checked: selected.has(r.id), onchange: e => e.target.checked ? selected.add(r.id) : selected.delete(r.id) })],
+          await inBatches([...selected], ids => api('/services/bulk', { ids, changes })); selected.clear(); $('#modal').close(); reload();
+        })) : toast('Select at least one service first.', true)), button('Categories', categoriesModal)],
+      columns: reload => [[pageBox(selected), r => h('input', { type: 'checkbox', checked: selected.has(r.id), onchange: e => e.target.checked ? selected.add(r.id) : selected.delete(r.id) })],
         ['ID', 'id'], ['Name', 'display_name'], ['Category', 'category'], ['Provider', r => r.provider_service_id && h('div', {}, '#' + r.provider_service_id, h('small', { class: 'muted block' }, [r.provider_name, r.provider_category].filter(Boolean).join(' · ') || 'Synchronise to fill'))], ['Min / Max', r => `${r.min_override || r.provider_min} / ${r.max_override || r.provider_max}`], ['Cost/1000', r => usd(r.cost_per_1000)], ['Price/1000', r => usd(r.price_per_1000)], ['Gross margin', r => usd(r.margin_per_1000)],
         ['State', r => !r.available ? 'Unavailable' : !r.orderable ? 'Unsupported type' : r.enabled ? 'Enabled' : 'Disabled'], ['', r => button('Edit', () => serviceModal(r, reload))]] });
   }],
@@ -569,17 +569,36 @@ async function pricingPage() {
   return [h('p', { class: 'muted' }, 'Price priority: 1. individual customer price, 2. pricing group, 3. default selling price. Synchronising never changes a selling price.'), bar, body];
 }
 
+/** Every id that matches the list's current search and filters, across all pages. */
+async function allIds(path, state) {
+  const ids = [];
+  for (let page = 1; page <= 100; page++) {
+    const qs = new URLSearchParams(Object.entries({ ...state, page, limit: 100 }).filter(([, v]) => v !== ''));
+    const { items } = await api(path + '?' + qs);
+    ids.push(...items.map(r => r.id));
+    if (items.length < 100) break;
+  }
+  return ids;
+}
+/** The bulk endpoints take up to 500 services a call. */
+async function inBatches(ids, send) { for (let i = 0; i < ids.length; i += 500) await send(ids.slice(i, i + 500)); }
+const selectButtons = (path, selected, reload, state) => [
+  button('Select all', async () => { (await allIds(path, state)).forEach(id => selected.add(id)); toast(`${selected.size} services selected`); reload(); }),
+  button('Clear selection', () => { selected.clear(); reload(); })];
+const pageBox = selected => h('input', { type: 'checkbox', 'aria-label': 'Select this page', onchange: e =>
+  e.target.closest('table').querySelectorAll('tbody input[type=checkbox]').forEach(box => { if (box.checked !== e.target.checked) box.click(); }) });
+
 async function priceServices() {
   const selected = new Set();
   const note = h('p', { class: 'error' });
   const parts = list({ path: '/pricing', filters: [['below_cost', [['', 'All services'], ['true', 'Selling below cost']]]],
-    extra: reload => button('Bulk edit', () => {
+    extra: (reload, state) => [...selectButtons('/pricing', selected, reload, state), button('Bulk edit', () => {
       if (!selected.size) return toast('Select at least one service first.', true);
       openModal(`Edit ${selected.size} prices`, form([['change', 'Change', 'select', 'markup', [['markup', 'Set markup % over cost'], ['adjust', 'Raise or lower current price by %']]], ['value', 'Percent', 'number']], 'Apply', async v => {
-        await api('/pricing/bulk', { ...v, ids: [...selected] }); selected.clear(); $('#modal').close(); reload();
+        await inBatches([...selected], ids => api('/pricing/bulk', { ...v, ids })); selected.clear(); $('#modal').close(); reload();
       })); anyStep();
-    }),
-    columns: reload => [['', r => h('input', { type: 'checkbox', 'aria-label': 'Select service ' + r.id, checked: selected.has(r.id), onchange: e => e.target.checked ? selected.add(r.id) : selected.delete(r.id) })],
+    })],
+    columns: reload => [[pageBox(selected), r => h('input', { type: 'checkbox', 'aria-label': 'Select service ' + r.id, checked: selected.has(r.id), onchange: e => e.target.checked ? selected.add(r.id) : selected.delete(r.id) })],
       ['ID', 'id'], ['Service', 'name'], ['Category', 'category'], ['Cost/1000', r => usd(r.cost)], ['Selling', r => usd(r.price)], ['Profit', r => usd(r.profit)], ['Margin', r => r.margin == null ? '—' : r.margin + '%'],
       ['Mode', r => h('span', {}, r.mode === 'manual' ? 'Manual' : 'Markup', r.below_cost ? h('span', { class: 'badge bad' }, 'Below cost') : r.outdated && r.mode !== 'manual' ? h('span', { class: 'badge' }, 'Rule gives ' + usd(r.rule_price)) : null)],
       ['', r => button('Set price', () => priceModal(r, reload))]] });
