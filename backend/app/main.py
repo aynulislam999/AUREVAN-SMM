@@ -19,7 +19,7 @@ from .routes import admin, auth, customer, extras, reseller
 from .routes import control, portal
 from .routes import telegram as telegram_routes
 from .routes.common import reply
-from .services import campaigns, deposits, orders, push, telegram
+from .services import campaigns, catalog, deposits, orders, push, telegram
 
 log = logging.getLogger("aurevan")
 
@@ -43,9 +43,11 @@ def run_jobs(cfg):
         with db.transaction() as tx:
             orders.sweep_stale(tx)
             tx.all("DELETE FROM reseller_requests WHERE created_at < now() - interval '30 days'")
+            tx.all("DELETE FROM login_events WHERE created_at < now() - interval '90 days'")
             tx.all("DELETE FROM rate_limits WHERE window_start < now() - interval '1 day'")
 
     for job in (stale, lambda: orders.sync_orders(cfg), lambda: orders.sync_refills(cfg),
+                lambda: catalog.sync_if_due(cfg),
                 lambda: campaigns.run(cfg), lambda: push.deliver_notifications(cfg)):
         try:
             job()
