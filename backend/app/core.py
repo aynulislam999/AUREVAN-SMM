@@ -35,6 +35,7 @@ class Config:
         self.require_verification = e.get("REQUIRE_EMAIL_VERIFICATION", "false").lower() == "true"
         self.cors_origins = [o.strip() for o in e.get("CORS_ORIGINS", "").split(",") if o.strip()]
         self.sync_seconds = int(e.get("SYNC_INTERVAL_SECONDS") or "60")
+        self.order_sync_seconds = max(10, int(e.get("ORDER_SYNC_SECONDS") or "15"))
         self.resend_key = e.get("RESEND_API_KEY", "")
         self.smtp_host = e.get("SMTP_HOST", "")
         self.smtp_port = int(e.get("SMTP_PORT") or "587")

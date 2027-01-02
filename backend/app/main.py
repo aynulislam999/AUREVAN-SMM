@@ -46,7 +46,7 @@ def run_jobs(cfg):
             tx.all("DELETE FROM login_events WHERE created_at < now() - interval '90 days'")
             tx.all("DELETE FROM rate_limits WHERE window_start < now() - interval '1 day'")
 
-    for job in (stale, lambda: orders.sync_orders(cfg), lambda: orders.sync_refills(cfg),
+    for job in (stale, lambda: orders.sync_refills(cfg),
                 lambda: catalog.sync_if_due(cfg),
                 lambda: campaigns.run(cfg), lambda: push.deliver_notifications(cfg)):
         try:
@@ -126,9 +126,11 @@ def create_app(cfg=None, connector=None, run_background=True):
                         await run_in_threadpool(job, cfg)
                     except Exception:
                         log.exception("background job failed")
+            # Order status has its own short loop so customers see progress quickly.
             # Deposits have their own loop so slow provider calls cannot delay wallet credits.
             tasks = [asyncio.create_task(every(max(cfg.sync_seconds, 15), run_jobs)),
-                     asyncio.create_task(every(20, deposits.verify_pending))]
+                     asyncio.create_task(every(20, deposits.verify_pending)),
+                     asyncio.create_task(every(cfg.order_sync_seconds, orders.sync_orders))]
         yield
         for task in tasks:
             task.cancel()
