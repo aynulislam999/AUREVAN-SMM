@@ -61,6 +61,19 @@ def scrub(name, url):
     return re.sub(r"\s{2,}", " ", name).strip(" -|:[]()")[:200]
 
 
+AUTO_SYNC_HOURS = 6
+
+
+def sync_if_due(cfg):
+    """Background refresh of the service list. Selling prices are never changed by it."""
+    if not (cfg.provider_url and cfg.provider_key):
+        return None
+    with db.transaction() as tx:
+        recent = tx.one("SELECT 1 AS x FROM integration_events WHERE action='services' "
+                        "AND created_at > now() - make_interval(hours => %s)", AUTO_SYNC_HOURS)
+    return None if recent else sync(cfg)
+
+
 def sync(cfg):
     try:
         balance = provider.call(cfg, "balance")
