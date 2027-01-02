@@ -7,7 +7,6 @@ svg.icon{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;s
 header{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--card);border-bottom:1px solid var(--line)}
 header h1{flex:1;margin:0;font-size:16px;font-weight:650}
 .brandmark img{display:block;width:34px;height:33px;object-fit:contain}
-.brandmark img{background:#0a1224;border-radius:9px;padding:2px}
 .iconlink{display:grid;place-items:center;width:38px;height:38px;border-radius:12px;color:var(--muted);transition:background .2s,color .2s}
 .iconlink:hover{background:var(--soft);color:var(--primary)}
 #tabs{position:fixed;inset:auto 0 0 0;z-index:3;display:flex;justify-content:space-around;gap:2px;padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line)}
@@ -55,7 +54,6 @@ button:disabled{opacity:.55;cursor:default}
 #back{padding:6px 12px}
 .center{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;flex:1}
 .logo{width:150px;height:auto;object-fit:contain}.logo.big{width:250px}.logo.mid{width:170px;align-self:center}
-.logo{background:#0a1224;border-radius:20px;padding:14px}
 .auth{width:100%;max-width:420px;margin:auto;display:flex;flex-direction:column;gap:12px;animation:rise .3s ease both}
 .auth h2{text-align:center}
 .qr{width:220px;height:220px;align-self:center;background:#fff;border-radius:12px}
