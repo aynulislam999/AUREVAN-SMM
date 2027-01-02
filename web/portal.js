@@ -49,7 +49,7 @@ function portal(d, reload) {
       const deposit = await post('/reseller/deposits', { amount: amount.value }); location.hash = '#api-deposit/' + deposit.id;
     }), d.deposits.map(x => h('a', { class: 'line', href: '#api-deposit/' + x.id }, h('span', {}, `#${x.id} · ${x.pay_amount} USDT`), badge(x.status)))),
     h('h3', { class: 'section' }, 'API orders'), table([['ID', r => r.id], ['Service', r => r.service_name], ['Qty', r => r.quantity], ['Charge', r => usd(r.charge)], ['Status', r => badge(r.status)]], d.orders, 'No API orders yet.'),
-    h('h3', { class: 'section' }, 'API transactions'), table([['Date', r => date(r.created_at)], ['Detail', r => r.description], ['Amount', r => usd(r.amount)], ['Balance', r => usd(r.balance_after)]], d.transactions, 'No transactions yet.'),
+    h('h3', { class: 'section' }, 'API transactions'), table([['Date', r => date(r.created_at)], ['Detail', r => r.description], ['Amount', r => usd(r.amount)], ['Balance', r => cash(r.balance_after)]], d.transactions, 'No transactions yet.'),
     h('h3', { class: 'section' }, 'Request log'), table([['Time', r => date(r.created_at)], ['Action', r => r.action], ['Result', r => r.ok ? 'OK' : r.code], ['IP', r => r.ip]], d.requests, 'No requests yet.'),
   ];
 }

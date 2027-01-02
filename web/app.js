@@ -109,6 +109,12 @@ function chart(label, points) {
   });
   return card(h('div', { class: 'line' }, h('span', {}, label), h('b', {}, points.length ? `${points[0][0]} to ${points[points.length - 1][0]}` : '')), svg);
 }
+/** Balances and totals: always two decimals, cut rather than rounded so a balance is never overstated. */
+function cash(v) {
+  if (v === null || v === undefined || v === '' || isNaN(Number(v))) return '—';
+  const n = Number(v), fixed = Math.abs(n).toFixed(6).slice(0, -4);
+  return (n < 0 && fixed !== '0.00' ? '-$' : '$') + fixed;
+}
 function usd(v) {
   if (v === null || v === undefined || v === '' || isNaN(Number(v))) return '—';
   const n = Number(v), fixed = Math.abs(n).toFixed(6).replace(/(\.\d\d\d*?)0+$/, '$1');
@@ -151,6 +157,30 @@ function load(path, render) {
   return box;
 }
 
+/** Runs `tick` every few seconds while `el` is on screen and the app is visible. */
+function live(el, tick, ms = 8000) {
+  let shown = false, busy = false;
+  const timer = setInterval(async () => {
+    if (el.isConnected) shown = true; else { if (shown) clearInterval(timer); return; }
+    if (busy || document.hidden || $('#dialog').open) return;
+    busy = true;
+    try { await tick(); } catch { /* keep what is on screen and try again */ }
+    busy = false;
+  }, ms);
+}
+/** Like load(), but redraws by itself when the server has something new. */
+function watch(path, render) {
+  const box = h('div', { class: 'stack' }, skeleton());
+  let seen = '';
+  const draw = data => { seen = JSON.stringify(data); box.replaceChildren(...[render(data, run)].flat(Infinity).filter(Boolean)); };
+  const run = async () => {
+    try { draw(await api(path)); } catch (e) { box.replaceChildren(errorText(e.message), h('button', { class: 'secondary', onclick: run }, 'Retry')); }
+  };
+  run();
+  live(box, async () => { const data = await api(path); if (JSON.stringify(data) !== seen) draw(data); });
+  return box;
+}
+
 /** A paginated list with "Load more". `path` may be a function so that filters can change it. */
 function paged(path, emptyText, row) {
   const rows = h('div', { class: 'stack' }), foot = h('div', { class: 'stack' });
@@ -167,7 +197,19 @@ function paged(path, emptyText, row) {
     } catch (e) { if (mine === generation) foot.replaceChildren(errorText(e.message), h('button', { class: 'secondary', onclick: fetchPage }, 'Retry')); }
   }
   fetchPage();
-  return { el: h('div', { class: 'stack' }, rows, foot), reload() { page = 1; rows.replaceChildren(); fetchPage(); } };
+  const el = h('div', { class: 'stack' }, rows, foot);
+  let seen = '';
+  /** Re-reads the pages already shown and redraws only if something changed. */
+  async function refresh() {
+    const mine = generation, base = typeof path === 'function' ? path() : path, all = [];
+    for (let n = 1; n <= page; n++) all.push(...(await api(`${base}${base.includes('?') ? '&' : '?'}page=${n}&limit=20`)).items);
+    const next = JSON.stringify(all);
+    if (mine !== generation || next === seen) return;
+    seen = next;
+    rows.replaceChildren(...all.map(row));
+    if (!all.length) foot.replaceChildren(empty(emptyText)); else if (page === 1 && all.length < 20) foot.replaceChildren();
+  }
+  return { el, refresh, reload() { page = 1; seen = ''; rows.replaceChildren(); fetchPage(); } };
 }
 
 function chips(options, selected, onSelect) {
@@ -195,6 +237,7 @@ const copyButton = (label, value) => h('button', { type: 'button', class: 'secon
 
 /* ---------- Icons and badges ---------- */
 const ICONS = {
+  search: 'M11 18a7 7 0 100-14 7 7 0 000 14zM20 20l-4-4',
   code: 'M8 9l-5 3 5 3M16 9l5 3-5 3M14 5l-4 14', shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z', panel: 'M4 5h16v14H4zM9 5v14', back: 'M15 5l-7 7 7 7',
   sun: 'M12 16a4 4 0 100-8 4 4 0 000 8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19',
   home: 'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10', grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z', plus: 'M12 5v14M5 12h14',
@@ -321,9 +364,16 @@ function onboarding() {
 /* ---------- Screens ---------- */
 let config = {};
 
+const OPEN = ['Pending', 'Processing', 'In Progress'];
+/** How much of an order has been delivered, from the provider's "remaining" count. */
+function progress(o) {
+  const done = o.status === 'Completed' ? o.quantity : o.remains === null || o.remains === '' || o.remains === undefined ? null : Math.max(0, o.quantity - Number(o.remains));
+  if (done === null || ['Canceled', 'Failed'].includes(o.status)) return null;
+  return h('div', { class: 'progress' }, h('progress', { max: o.quantity, value: done, 'aria-label': 'Delivered' }), h('span', {}, `${done} of ${o.quantity} delivered`));
+}
 const orderRow = o => linkCard('#order/' + o.id,
   h('div', { class: 'line' }, h('span', { class: 'muted' }, `#${o.id} · ${date(o.created_at)}`), badge(o.status)),
-  title(o.service_name), muted(o.target), line('Quantity ' + o.quantity, usd(o.charge)));
+  title(o.service_name), muted(o.target), line('Quantity ' + o.quantity, usd(o.charge)), OPEN.includes(o.status) && progress(o));
 const serviceRow = s => linkCard('#service/' + s.id, muted(s.category), title(s.name), line(`${usd(s.price_per_1000)} per 1000`, `${s.min}–${s.max}`));
 
 function telegramPrompt() {
@@ -337,26 +387,33 @@ function telegramPrompt() {
 }
 
 const screens = {
-  home: ['AUREVAN SMM', () => [
+  home: ['AUREVAN SMM', () => {
+    // Loaded once, so live dashboard updates do not make the tiles flash.
+    const tiles = load('/categories', c => h('div', { class: 'tiles' }, c.items.slice(0, 4).map((x, i) => h('a', { href: '#services/' + x.id }, h('span', {}, icon(['user', 'gift', 'star', 'grid'][i])), x.name))));
+    return [
     tg && config.telegram_enabled && telegramPrompt(),
-    load('/dashboard', d => [
-      h('div', { class: 'card hero' }, muted('Welcome back · Main balance'), figure(d.balance, usd, 'money'),
+    watch('/dashboard', d => [
+      h('div', { class: 'card hero' }, muted('Available balance'), figure(d.balance, cash, 'money'),
         h('div', { class: 'actions' }, h('a', { class: 'button', href: '#funds' }, 'Add funds'), h('a', { class: 'button secondary', href: '#new' }, 'New order'))),
-      h('div', { class: 'stats' }, [['Total deposits', d.total_deposits, usd], ['Total spending', d.total_spending, usd], ['Today’s orders', d.today_orders], ['Total orders', d.total_orders],
+      h('a', { class: 'searchlink', href: '#services' }, icon('search'), 'Search services'),
+      tiles,
+      h('div', { class: 'sectionhead' }, h('h3', {}, 'Recent orders'), h('a', { href: '#orders' }, 'See all')),
+      d.recent_orders.length ? h('div', { class: 'stack' }, d.recent_orders.map(orderRow)) : empty('You have no orders yet.'),
+      h('div', { class: 'stats' }, [['Total deposits', d.total_deposits, cash], ['Total spending', d.total_spending, cash], ['Today’s orders', d.today_orders], ['Total orders', d.total_orders],
         ['Pending', d.pending], ['Active', d.processing], ['Completed', d.completed]].map(([k, v, format]) => card(figure(v, format), muted(k)))),
       h('div', { class: 'quick' }, [['support', 'Support', 'help'], ['transactions', 'History', 'swap'], ['referrals', 'Referrals', 'gift'], ['api', 'API', 'code'], ['notifications', `Alerts (${d.unread_notifications})`, 'bell']]
         .map(([to, t, name]) => h('a', { href: '#' + to }, icon(name), t))),
       d.announcements.map(a => card(muted(a.kind[0].toUpperCase() + a.kind.slice(1)), title(a.title), h('p', {}, a.body))),
-      h('h3', { class: 'section' }, 'Recent orders'), d.recent_orders.length ? d.recent_orders.map(orderRow) : empty('You have no orders yet.'),
       chart('Spending, last 14 days (USD)', d.daily_spending.map(x => [x.day, Number(x.amount)])),
       h('h3', { class: 'section' }, 'Recent transactions'), d.recent_transactions.length
         ? card(d.recent_transactions.map(t => line(t.description, usd(t.amount)))) : empty('No transactions yet.'),
       h('h3', { class: 'section' }, 'Popular services'), d.popular_services.length ? d.popular_services.map(serviceRow) : empty('Services will appear here soon.'),
     ]),
-  ]],
+  ];
+  }],
 
-  services: ['Services', () => {
-    let q = '', category = '', filter = '', timer;
+  services: ['Services', id => {
+    let q = '', category = id || '', filter = '', timer;
     const list = paged(() => `/services?q=${encodeURIComponent(q)}${category && '&category_id=' + category}${filter && `&${filter}=true`}`, 'No services match your search.', serviceRow);
     const search = field('Search services', { type: 'search', oninput: () => { clearTimeout(timer); timer = setTimeout(() => { q = search.value; list.reload(); }, 350); } });
     return [search.el,
@@ -385,13 +442,20 @@ const screens = {
     let q = '', status = '', timer;
     const list = paged(() => `/orders?q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}`, 'No orders found.', orderRow);
     const search = field('Search by ID, service or link', { type: 'search', oninput: () => { clearTimeout(timer); timer = setTimeout(() => { q = search.value; list.reload(); }, 350); } });
+    live(list.el, list.refresh);
     return [search.el, chips([['', 'All'], ...['Pending', 'Processing', 'In Progress', 'Completed', 'Partial', 'Canceled', 'Failed'].map(s => [s, s])], '', v => { status = v; list.reload(); }),
       h('button', { class: 'secondary', onclick: () => list.reload() }, 'Refresh'), list.el];
   }],
 
-  order: ['Order', id => load('/orders/' + id, (o, reload) => {
+  order: ['Order', id => watch('/orders/' + id, (o, reload) => {
     const act = (label, kind) => action(label, async () => { await post(`/orders/${id}/${kind}`); await reload(); }, 'secondary');
     return [
+      h('div', { class: 'card track' },
+        h('div', { class: 'line' }, h('span', {}, OPEN.includes(o.status) ? h('span', { class: 'livedot' }, 'Live') : 'Final status'), badge(o.status)),
+        !['Canceled', 'Failed'].includes(o.status) && h('ol', { class: 'steps' }, ['Placed', 'Processing', 'In progress', o.status === 'Partial' ? 'Partial' : 'Completed'].map((name, i) =>
+          h('li', { class: i <= ({ Pending: 0, Processing: 1, 'In Progress': 2 }[o.status] ?? 3) ? 'done' : null }, name))),
+        progress(o),
+        OPEN.includes(o.status) && muted('This page updates by itself.')),
       card(title(o.service_name), muted(o.target), line('Order ID', '#' + id), line('Status', o.status), line('Quantity', o.quantity), line('Amount', usd(o.charge)),
         Number(o.refunded) > 0 && line('Refunded', usd(o.refunded)), o.start_count !== null && o.start_count !== '' && line('Start count', o.start_count),
         o.remains !== null && o.remains !== '' && line('Remaining', o.remains), line('Created', date(o.created_at)), o.cancel_status && line('Cancellation request', o.cancel_status)),
@@ -402,14 +466,14 @@ const screens = {
   })],
 
   wallet: ['Wallet', () => load('/wallet', w => [
-    h('div', { class: 'card hero' }, muted('Available balance'), h('div', { class: 'money' }, usd(w.balance)), h('a', { class: 'button', href: '#funds' }, 'Add funds')),
-    card(line('Total deposits', usd(w.total_deposits)), line('Total spending', usd(w.total_spending))),
+    h('div', { class: 'card hero' }, muted('Available balance'), h('div', { class: 'money' }, cash(w.balance)), h('a', { class: 'button', href: '#funds' }, 'Add funds')),
+    card(line('Total deposits', cash(w.total_deposits)), line('Total spending', cash(w.total_spending))),
     menu([['transactions', 'Transaction history', 'swap'], ['rewards', 'Rewards', 'star']]),
   ])],
 
   transactions: ['Transactions', () => paged('/transactions', 'No transactions yet.', t => card(
     line(t.type.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()), usd(t.amount)), h('p', {}, t.description),
-    muted(`#${t.id} · ${t.status} · ${date(t.created_at)} · balance ${usd(t.balance_after)}`))).el],
+    muted(`#${t.id} · ${t.status} · ${date(t.created_at)} · balance ${cash(t.balance_after)}`))).el],
 
   funds: ['Add funds', id => {
     if (id) return depositDetail(id);
@@ -517,7 +581,7 @@ function orderForm(service) {
     const q = await post('/orders/quote', order);
     dialog(title('Confirm order'), h('p', {}, service.name), muted(order.link || ''), line('Quantity', order.quantity || ''),
       order.runs && line('Drip-feed', `${order.runs} runs, every ${order.interval || ''} min`),
-      line('Subtotal', usd(q.subtotal)), line('Discount', usd(q.discount)), line('Total', usd(q.total)), line('Wallet balance', usd(q.balance)),
+      line('Subtotal', usd(q.subtotal)), line('Discount', usd(q.discount)), line('Total', usd(q.total)), line('Wallet balance', cash(q.balance)),
       q.sufficient ? action('Place order', () => place(order)) : [errorText('Insufficient balance.'), h('button', { onclick: () => { closeDialog(); location.hash = '#funds'; } }, 'Add funds')],
       h('button', { class: 'secondary', onclick: closeDialog }, 'Back'));
   }
