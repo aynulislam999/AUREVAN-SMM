@@ -1,6 +1,6 @@
-# Test report (1 January 2027)
+# Test report (2 January 2027)
 ## Passed (sandbox, real PostgreSQL 16)
-- 55 automated tests, including price priority, frozen prices after sync, website and API pricing, API keys,
+- 61 automated tests, including two-step sign-in and replay, bans, favorites, Telegram sign-up, automatic sync, price priority, frozen prices after sync, website and API pricing, API keys,
   suspension, request logs, sessions, CSV export, health, and that every API action is documented.
 - Chromium: customer site at 390, 768, 1280 and 1920 px (screens, order, deposit, ticket, portal apply and key,
   theme toggle); Admin Panel pages and main actions, including pricing; no console errors; tested pages did not
@@ -18,6 +18,7 @@ database, a Railway deployment, real devices, Safari, Firefox, load testing, scr
 This is not verified as production-ready.
 
 ## Not built or incomplete
-Two-factor authentication, mass order, daily tasks, VIP membership (loyalty tiers exist), leaderboard, a separate
+See `ROADMAP.md`. Also:
+Mass order, daily tasks, VIP membership (loyalty tiers exist), leaderboard, a separate
 commission history, SEO settings, Excel (.xlsx) export (CSV only), editing a customer's email, order types that
 need extra provider parameters.

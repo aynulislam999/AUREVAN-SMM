@@ -71,3 +71,10 @@ Lists accept `page` and `limit` (max 100). Request bodies are limited to 32 KB.
   groups, users, resellers [pricing.manage]
 - `GET /api/admin/export/{orders|deposits|customers}` [the matching view permission]
 - `GET /api/admin/api-logs` [resellers.manage], `GET /api/admin/system-health` [logs.view]
+
+## Added: account security
+- `POST /api/v1/auth/login` and `/auth/telegram` accept `otp`; without it they answer 403 `otp_required`
+- `POST /api/v1/auth/telegram/register`
+- `GET /api/v1/security`; `POST /api/v1/security/2fa/setup`, `/2fa/enable`, `/2fa/disable`, `/credentials`
+- `GET /api/v1/favorites`; `POST /api/v1/favorites/{id}`
+- `POST /api/admin/2fa/setup`, `/enable`, `/disable`

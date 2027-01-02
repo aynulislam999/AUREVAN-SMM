@@ -22,3 +22,7 @@ before), category markup, pricing groups, individual prices, price history, the 
 a customer account and its reseller account, and the `pricing.manage` permission (Super Admin only).
 Back up first: `pg_dump "$DATABASE_URL" -Fc -f before.dump`. To go back, restore that backup or redeploy the
 previous code; the added columns and tables do not affect the old code.
+
+## 006_security_accounts.sql
+Runs automatically. Adds two-step sign-in columns, recovery codes, sign-in history (kept 90 days), favorites, the
+`banned` status and a flag for accounts created from Telegram.
