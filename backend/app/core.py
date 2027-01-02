@@ -234,6 +234,11 @@ DEFAULTS = {
     "referral_reward": "0",
     "referral_min_order": "1",
     "referral_max_rewards": 50,
+    "referral_percent": "0",
+    "order_rules": "Check the link before you order. The account or post must be public.\n"
+                   "Do not order the same link again until the first order has finished.\n"
+                   "A link that is wrong, private or deleted cannot be delivered.",
+    "bot_welcome": "Welcome to AUREVAN SMM.",
     "loyalty_enabled": False,
     "loyalty_points_per_usd": "1",
     "loyalty_points_per_usd_redeem": 100,
