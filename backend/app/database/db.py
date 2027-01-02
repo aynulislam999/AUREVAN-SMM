@@ -3,6 +3,7 @@
 `connector` returns an object with query(sql, params) -> list[dict], commit(),
 rollback() and close(). Production uses psycopg; tests may inject another.
 """
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -13,7 +14,15 @@ class _PsycopgConn:
     def __init__(self, dsn):
         import psycopg
         from psycopg.rows import dict_row
-        self.c = psycopg.connect(dsn, row_factory=dict_row, options="-c timezone=UTC")
+        # A restarting database refuses connections briefly: wait instead of failing the request.
+        for attempt in range(3):
+            try:
+                self.c = psycopg.connect(dsn, row_factory=dict_row, connect_timeout=10, options="-c timezone=UTC")
+                return
+            except psycopg.OperationalError:
+                if attempt == 2:
+                    raise
+                time.sleep(attempt + 1)
 
     def query(self, sql, params=()):
         cur = self.c.execute(sql, params or None)
