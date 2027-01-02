@@ -55,6 +55,7 @@ async function api(path, options = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && !open) { clearSession(); render(); }
+    if (data.error?.code === 'join_required') checkGate(true);
     throw new ApiError(data.error?.code || 'server', data.error?.message || 'Something went wrong. Please try again.', res.status);
   }
   return data;
@@ -75,6 +76,8 @@ function h(tag, props, ...children) {
 const card = (...c) => h('div', { class: 'card' }, ...c);
 const linkCard = (href, ...c) => h('a', { class: 'card', href }, ...c);
 const muted = t => h('p', { class: 'muted' }, t);
+/** Instructions, point by point. Goes after the buttons it explains. */
+const rules = (items, heading = 'Please note') => items.filter(Boolean).length > 0 && h('div', { class: 'rules' }, h('h4', {}, heading), h('ul', {}, items.filter(Boolean).map(t => h('li', {}, t))));
 const title = t => h('h3', {}, t);
 const line = (a, b) => h('div', { class: 'line' }, h('span', {}, a), h('b', {}, String(b)));
 const errorText = t => h('p', { class: 'error' }, t);
@@ -238,6 +241,11 @@ const copyButton = (label, value) => h('button', { type: 'button', class: 'secon
 /* ---------- Icons and badges ---------- */
 const ICONS = {
   refresh: 'M20 11a8 8 0 00-14-4L4 9M4 4v5h5M4 13a8 8 0 0014 4l2-2M20 20v-5h-5',
+  p_telegram: 'M21 4L3 11l6 2 2 7 3-4 5 4zM9 13l12-9', p_facebook: 'M9 11a3 3 0 100-6 3 3 0 000 6zM3 20a6 6 0 0112 0M16 5a3 3 0 010 6M18 14a5 5 0 013 6',
+  p_instagram: 'M4 8h4l2-3h4l2 3h4v11H4zM12 16a3 3 0 100-6 3 3 0 000 6z', p_youtube: 'M3 6h18v12H3zM10 9l5 3-5 3z', p_tiktok: 'M9 18a3 3 0 11-3-3h3V4l11 3v3M9 8l11 3',
+  p_twitter: 'M4 5h16v11h-8l-5 4v-4H4zM8 9h8M8 12h5', p_whatsapp: 'M6 3h4l2 5-3 2a12 12 0 005 5l2-3 5 2v4c-9 2-17-6-15-15z', p_spotify: 'M4 15v-3a8 8 0 0116 0v3M4 14h4v6H4zM16 14h4v6h-4z',
+  p_linkedin: 'M4 8h16v11H4zM9 8V5h6v3M4 13h16', p_snapchat: 'M12 21a9 9 0 100-18 9 9 0 000 18zM8 14a5 5 0 008 0M9 9h.01M15 9h.01', p_threads: 'M12 16a4 4 0 100-8 4 4 0 000 8zM16 8v6a3 3 0 005-2 9 9 0 10-4 8',
+  p_discord: 'M7 8h10a5 5 0 014 9l-2 1-3-3H8l-3 3-2-1a5 5 0 014-9zM8 11v3M6.500 12.500h3M16 12h.01', p_twitch: 'M3 6h13v12H3zM16 10l5-3v10l-5-3', p_website: 'M12 21a9 9 0 100-18 9 9 0 000 18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18', p_other: 'M5 12h.01M12 12h.01M19 12h.01',
   search: 'M11 18a7 7 0 100-14 7 7 0 000 14zM20 20l-4-4',
   code: 'M8 9l-5 3 5 3M16 9l5 3-5 3M14 5l-4 14', shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z', panel: 'M4 5h16v14H4zM9 5v14', back: 'M15 5l-7 7 7 7',
   sun: 'M12 16a4 4 0 100-8 4 4 0 000 8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19',
@@ -275,8 +283,29 @@ if (refCode) authMode = 'register';
 function switchAuth(mode, note = '') { authMode = mode; authNote = note; render(); }
 
 function deviceId() {
-  if (!store.get('device')) store.set('device', uuid());
-  return store.get('device');
+  try {
+    let id = localStorage.getItem('aurevan_device') || store.get('device');
+    if (!id) id = uuid();
+    localStorage.setItem('aurevan_device', id);
+    return id;
+  } catch { return memory.device || (memory.device = uuid()); }
+}
+
+/* ---------- Force join ---------- */
+const gate = h('dialog', { class: 'gate', 'aria-label': 'Join required' });
+gate.addEventListener('cancel', e => e.preventDefault());
+function showGate(missing) {
+  if (!gate.isConnected) document.body.append(gate);
+  if (!missing.length) { if (gate.open) { gate.close(); render(); } return; }
+  gate.replaceChildren(h('div', { class: 'stack' }, h('h3', {}, 'You left our channel'), h('p', {}, 'Join again to keep using AUREVAN SMM.'),
+    missing.map(c => h('div', { class: 'joinrow' }, h('b', {}, c.title),
+      h('a', { class: 'button', href: c.url, target: '_blank', rel: 'noopener', onclick: e => { if (tg) { e.preventDefault(); tg.openTelegramLink(c.url); } } }, 'Join'))),
+    action('I have joined', () => checkGate(true), 'secondary')));
+  if (!gate.open) { if ($('#dialog').open) closeDialog(); gate.showModal(); }
+}
+async function checkGate(fresh) {
+  if (!store.get('refresh') || !config.telegram_enabled) return;
+  try { showGate((await api(`/telegram/membership?device=${encodeURIComponent(deviceId())}${fresh ? '&fresh=true' : ''}`)).missing); } catch { /* the next check tries again */ }
 }
 
 async function signedIn(tokens) {
@@ -284,13 +313,14 @@ async function signedIn(tokens) {
   authNote = '';
   location.hash = '#home';
   render();
+  checkGate();
 }
 
 /** Telegram's signed identity is the login; a first visit creates the account behind the scenes. */
 async function telegramSignIn(otp, referral) {
-  try { return await post('/auth/telegram', { init_data: tg.initData, otp }); } catch (e) {
+  try { return await post('/auth/telegram', { init_data: tg.initData, otp, device_id: deviceId() }); } catch (e) {
     if (e.code !== 'not_linked') throw e;
-    return post('/auth/telegram/register', { init_data: tg.initData, referral_code: referral || refCode });
+    return post('/auth/telegram/register', { init_data: tg.initData, referral_code: referral || refCode, device_id: deviceId() });
   }
 }
 
@@ -311,7 +341,7 @@ function authScreen() {
     authEmail = email.value;
     const mail = email.value;
     if (authMode === 'login') {
-      try { await signedIn(await post('/auth/login', { email: mail, password: password.input.value, otp: otp.value })); } catch (e) {
+      try { await signedIn(await post('/auth/login', { email: mail, password: password.input.value, otp: otp.value, device_id: deviceId() })); } catch (e) {
         if (e.code === 'otp_required') return askOtp(e);
         if (e.code !== 'unverified') throw e;
         await post('/auth/resend-verification', { email: mail });
@@ -375,12 +405,17 @@ function onboarding() {
 /* ---------- Screens ---------- */
 let config = {};
 
+const TAGS = { same_device: 'Same Device', same_ip: 'Same IP', same_email: 'Same Email', unique: 'Unique' };
+const tagBadge = (tag, blocked) => h('span', { class: 'badge ' + (tag !== 'unique' ? 'bad' : blocked ? 'warn' : 'good') }, tag === 'unique' && blocked ? 'Blocked' : TAGS[tag] || tag);
 const OPEN = ['Pending', 'Processing', 'In Progress'];
 /** How much of an order has been delivered, from the provider's "remaining" count. */
 function progress(o) {
   const done = o.status === 'Completed' ? o.quantity : o.remains === null || o.remains === '' || o.remains === undefined ? null : Math.max(0, o.quantity - Number(o.remains));
   if (done === null || ['Canceled', 'Failed'].includes(o.status)) return null;
-  return h('div', { class: 'progress' }, h('progress', { max: o.quantity, value: done, 'aria-label': 'Delivered' }), h('span', {}, `${done} of ${o.quantity} delivered`));
+  const percent = Math.min(100, Math.floor(done * 100 / o.quantity));
+  const level = percent >= 100 ? 'full' : percent >= 66 ? 'high' : percent >= 33 ? 'mid' : 'low';
+  return h('div', { class: 'progress ' + level }, h('progress', { max: o.quantity, value: done, 'aria-label': 'Delivered' }),
+    h('div', { class: 'line' }, h('span', {}, `${done} of ${o.quantity} delivered`), h('b', {}, percent + '%')));
 }
 const orderRow = o => linkCard('#order/' + o.id,
   h('div', { class: 'line' }, h('span', { class: 'muted' }, `#${o.id} · ${date(o.created_at)}`), badge(o.status)),
@@ -409,69 +444,50 @@ function serviceDetail(s, reload) {
 }
 
 /* ---------- Category and service pickers ---------- */
-const picked = { category: null, service: null }; // kept while moving between screens
+const picked = { platform: '' }; // kept while moving between screens
 async function allServices(query) {
   const all = [];
-  for (let n = 1; n <= 50; n++) {
-    const { items } = await api(`/services?limit=100&page=${n}${query}`);
+  for (let page = 1; page <= 30; page++) {
+    const { items } = await api(`/services?limit=100&page=${page}${query}`);
     all.push(...items);
     if (items.length < 100) break;
   }
   return all;
 }
-/** A searchable pop-up list. `options` are {id, label, note, flags}. */
-function choose(heading, options, current, onPick, filters = []) {
-  let q = '', flag = '';
-  const rows = h('div', { class: 'picklist' });
-  const draw = () => {
-    const shown = options.filter(o => o.label.toLowerCase().includes(q) && (!flag || o.flags?.[flag]));
-    rows.replaceChildren(...(shown.length ? shown.map(o => h('button', { type: 'button', class: 'pick' + (o.id === current ? ' on' : ''), onclick: () => { closeDialog(); onPick(o.id); } },
-      h('span', {}, o.label), o.note && h('small', {}, o.note))) : [empty('Nothing matches.')]));
-  };
-  const search = h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search', oninput: e => { q = e.target.value.trim().toLowerCase(); draw(); } });
-  draw();
-  dialog(h('div', { class: 'sheethead' }, h('h3', {}, heading), h('button', { type: 'button', class: 'secondary', onclick: closeDialog }, 'Close')),
-    search, filters.length > 0 && chips([['', 'Any'], ...filters], '', v => { flag = v; draw(); }), rows);
-}
-/** Category box, then service box, then whatever `show(service, reload)` returns for the chosen one. */
-function picker(preset, show) {
-  if (preset) { picked.category = preset; picked.service = null; }
-  const box = h('div', { class: 'stack' }, skeleton());
-  let categories = [], services = [];
-  const select = (label, value, onclick, disabled) => h('div', { class: 'selectfield' }, h('span', {}, label),
-    h('button', { type: 'button', class: 'selectbox', disabled, onclick }, value));
-  const result = h('div', { class: 'stack' });
-  async function showService() {
-    if (!picked.service) return result.replaceChildren();
-    result.replaceChildren(skeleton());
+/** One button per platform, four in a row; the chosen platform's services are listed underneath. */
+function platformPicker() {
+  const box = h('div', { class: 'stack' }, skeleton()), grid = h('div', { class: 'platforms' }), below = h('div', { class: 'stack' });
+  let platforms = [];
+  async function show() {
+    const platform = platforms.find(p => p.key === picked.platform);
+    grid.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.key === picked.platform)));
+    if (!platform) return below.replaceChildren();
+    below.replaceChildren(skeleton());
     try {
-      const s = await api('/services/' + picked.service);
-      result.replaceChildren(...[show(s, async () => { await loadServices(); })].flat(Infinity).filter(Boolean));
-    } catch (e) { result.replaceChildren(errorText(e.message)); }
-  }
-  function draw() {
-    const category = categories.find(c => String(c.id) === picked.category);
-    const service = services.find(s => String(s.id) === picked.service);
-    box.replaceChildren(
-      select('Category', picked.category === 'all' ? 'All categories' : category ? category.name : 'Select category', () =>
-        choose('Select category', [{ id: 'all', label: 'All categories' }, ...categories.map(c => ({ id: String(c.id), label: c.name }))], picked.category,
-          id => { picked.category = id; picked.service = null; loadServices(); })),
-      select(picked.category ? `Service · ${services.length} available` : 'Service', service ? service.name : picked.category ? 'Select service' : 'Select a category first', () =>
-        choose('Select service', services.map(s => ({ id: String(s.id), label: s.name, note: `${usd(s.price_per_1000)} per 1000 · ${s.min}–${s.max}`, flags: s })), picked.service,
-          id => { picked.service = id; draw(); }, [['favorite', 'Favorites'], ['refill', 'Refill'], ['cancel', 'Cancel']]), !picked.category),
-      result);
-    showService();
-  }
-  async function loadServices() {
-    try {
-      services = picked.category ? await allServices(picked.category === 'all' ? '' : '&category_id=' + picked.category) : [];
-      if (!services.some(s => String(s.id) === picked.service)) picked.service = null;
-      draw();
-    } catch (e) { box.replaceChildren(errorText(e.message), h('button', { class: 'secondary', onclick: start }, 'Retry')); }
+      const services = await allServices('&platform=' + platform.key);
+      if (picked.platform !== platform.key) return;
+      const list = h('div', { class: 'picklist open' });
+      const draw = q => {
+        const shown = services.filter(s => (s.name + ' ' + s.category).toLowerCase().includes(q));
+        let category = null;
+        list.replaceChildren(...(shown.length ? shown.flatMap(s => {
+          const head = s.category !== category ? h('h4', { class: 'pickhead' }, category = s.category) : null;
+          return [head, h('a', { class: 'pick', href: '#new/' + s.id }, h('span', {}, s.name),
+            h('small', {}, `${usd(s.price_per_1000)} per 1000 · ${s.min}–${s.max}`))].filter(Boolean);
+        }) : [empty('Nothing matches.')]));
+      };
+      draw('');
+      below.replaceChildren(h('h3', { class: 'section' }, `${platform.name} · ${services.length} services`),
+        h('input', { type: 'search', placeholder: 'Search a service', 'aria-label': 'Search a service', oninput: e => draw(e.target.value.trim().toLowerCase()) }), list);
+    } catch (e) { below.replaceChildren(errorText(e.message), h('button', { class: 'secondary', onclick: show }, 'Retry')); }
   }
   async function start() {
-    try { categories = (await api('/categories')).items; } catch (e) { return box.replaceChildren(errorText(e.message), h('button', { class: 'secondary', onclick: start }, 'Retry')); }
-    await loadServices();
+    try { platforms = (await api('/platforms')).items; } catch (e) { return box.replaceChildren(errorText(e.message), h('button', { class: 'secondary', onclick: start }, 'Retry')); }
+    if (!platforms.length) return box.replaceChildren(empty('Services will appear here soon.'));
+    grid.replaceChildren(...platforms.map(p => h('button', { type: 'button', class: 'platform p-' + p.key, 'data-key': p.key, 'aria-pressed': 'false', onclick: () => { picked.platform = p.key; show(); } },
+      h('i', {}, p.logo ? h('img', { src: p.logo, alt: '' }) : icon('p_' + p.key)), h('span', {}, p.name))));
+    box.replaceChildren(grid, below);
+    show();
   }
   start();
   return box;
@@ -494,13 +510,12 @@ const screens = {
   ];
   }],
 
-  services: ['Services', id => picker(id, (s, reload) => serviceDetail(s, reload))],
+  services: ['Services', () => platformPicker()],
 
   service: ['Service', id => load('/services/' + id, serviceDetail)],
 
   new: ['New order', id => {
-    if (id) return load('/services/' + id, orderForm);
-    return picker('', s => orderForm(s));
+    return id ? load('/services/' + id, orderForm) : platformPicker();
   }],
 
   orders: ['My orders', () => {
@@ -519,13 +534,14 @@ const screens = {
         !['Canceled', 'Failed'].includes(o.status) && h('ol', { class: 'steps' }, ['Placed', 'Processing', 'In progress', o.status === 'Partial' ? 'Partial' : 'Completed'].map((name, i) =>
           h('li', { class: i <= ({ Pending: 0, Processing: 1, 'In Progress': 2 }[o.status] ?? 3) ? 'done' : null }, name))),
         progress(o),
-        OPEN.includes(o.status) && muted('This page updates by itself.')),
+        null),
       card(title(o.service_name), muted(o.target), line('Order ID', '#' + id), line('Status', o.status), line('Quantity', o.quantity), line('Amount', usd(o.charge)),
         Number(o.refunded) > 0 && line('Refunded', usd(o.refunded)), o.start_count !== null && o.start_count !== '' && line('Start count', o.start_count),
         o.remains !== null && o.remains !== '' && line('Remaining', o.remains), line('Created', date(o.created_at)), o.cancel_status && line('Cancellation request', o.cancel_status)),
       o.can_refill && act('Request refill', 'refill'), o.can_cancel && act('Request cancellation', 'cancel'),
       o.refills?.length > 0 && card(title('Refill requests'), o.refills.map(r => line(date(r.created_at), r.status))),
       card(title('Timeline'), o.history.map(x => line(date(x.created_at), x.status))),
+      rules(OPEN.includes(o.status) ? ['This page updates by itself.', 'Keep the link public until the order finishes.'] : []),
     ];
   })],
 
@@ -542,11 +558,12 @@ const screens = {
   funds: ['Add funds', id => {
     if (id) return depositDetail(id);
     const amount = field('Amount in USD', { inputmode: 'decimal' });
-    return [card(title('Deposit USDT (BEP20)'), muted(`BNB Smart Chain only. Minimum ${usd(config.min_deposit)}.`),
+    return [card(title('Deposit USDT (BEP20)'),
       config.deposits_available === false ? errorText('Deposits are temporarily unavailable.')
         : [amount.el, action('Continue', async () => { const d = await post('/deposits', { amount: amount.value }); location.hash = '#funds/' + d.id; })]),
       title('Your deposits'),
-      paged('/deposits', 'No deposits yet.', d => linkCard('#funds/' + d.id, h('div', { class: 'line' }, h('span', {}, `#${d.id} · ${d.pay_amount} USDT`), badge(d.status)), muted(date(d.created_at)))).el];
+      paged('/deposits', 'No deposits yet.', d => linkCard('#funds/' + d.id, h('div', { class: 'line' }, h('span', {}, `#${d.id} · ${d.pay_amount} USDT`), badge(d.status)), muted(date(d.created_at)))).el,
+      rules(['USDT on BNB Smart Chain (BEP20) only.', `Minimum deposit ${usd(config.min_deposit)}.`])];
   }],
 
   notifications: ['Notifications', () => {
@@ -598,16 +615,25 @@ const screens = {
   ]],
 
   referrals: ['Referrals', () => load('/referrals', r => {
-    const text = `Join me on AUREVAN SMM with code ${r.referral_code} ${r.referral_link || ''}`.trim();
-    return [card(muted('Your code'), h('h2', {}, r.referral_code),
-      muted(r.enabled ? `Earn ${usd(r.reward)} when a friend completes an eligible order.` : 'Referral rewards are not active right now.'),
+    const link = r.referral_link || location.origin;
+    const text = `Join me on AUREVAN SMM: ${link}`;
+    const percent = Number(r.percent);
+    return [card(muted('Your code'), h('h2', {}, r.referral_code), h('p', { class: 'address' }, link), copyButton('Copy link', link),
       h('button', { onclick: async e => {
-        if (tg) tg.openTelegramLink(`https://t.me/share/url?url=${encodeURIComponent(r.referral_link || location.origin)}&text=${encodeURIComponent(text)}`);
+        if (tg) tg.openTelegramLink(`https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent('Join me on AUREVAN SMM')}`);
         else if (navigator.share) navigator.share({ text }).catch(() => {});
         else await copy(text, e.target);
       } }, 'Share')),
-      card(line('Friends invited', r.invited), line('Rewards earned', r.rewarded), line('Total earned', usd(r.earned))),
-      r.history.map(x => card(line(date(x.joined_at), x.amount === null ? 'No reward yet' : usd(x.amount))))];
+      card(line('Friends invited', r.invited), line('Friends who earned you money', r.rewarded), line('Total earned', usd(r.earned))),
+      r.history.length > 0 && card(title('Your friends'), r.history.map(x => h('div', { class: 'friend' },
+        h('div', { class: 'line' }, h('b', {}, x.name || 'Friend'), tagBadge(x.tag, x.blocked)),
+        h('div', { class: 'line muted' }, h('span', {}, date(x.joined_at)), h('span', {}, x.amount === null ? 'Nothing yet' : usd(x.amount)))))),
+      rules([
+        !r.enabled && 'Referral rewards are not active right now.',
+        r.enabled && (percent > 0 ? `You earn ${percent}% of what an invited friend spends.` : `You earn ${usd(r.reward)} when a friend completes an eligible order.`),
+        'A friend on the same device or the same internet connection as you is counted, but earns no reward.',
+        'Green “Unique” friends earn you rewards.',
+      ])];
   })],
 
   rewards: ['Rewards', () => load('/loyalty', (l, reload) => {
@@ -622,6 +648,8 @@ const screens = {
 
   page: ['Information', key => [h('p', {}, (['privacy_policy', 'terms', 'about'].includes(key) && config[key]) || 'This information has not been published yet.')]],
 };
+
+const duration = m => m < 60 ? `${m} minutes` : m < 2880 ? `${Math.round(m / 60)} hours` : `${Math.round(m / 1440)} days`;
 
 function orderForm(service) {
   const fields = service.fields.map(f => [f.name, field(f.label, { type: f.type === 'textarea' ? 'textarea' : 'text', inputmode: f.type === 'number' ? 'numeric' : null, oninput: () => estimate() })]);
@@ -647,7 +675,10 @@ function orderForm(service) {
       order.runs && line('Drip-feed', `${order.runs} runs, every ${order.interval || ''} min`),
       line('Subtotal', usd(q.subtotal)), line('Discount', usd(q.discount)), line('Total', usd(q.total)), line('Wallet balance', cash(q.balance)),
       q.sufficient ? action('Place order', () => place(order)) : [errorText('Insufficient balance.'), h('button', { onclick: () => { closeDialog(); location.hash = '#funds'; } }, 'Add funds')],
-      h('button', { class: 'secondary', onclick: closeDialog }, 'Back'));
+      h('button', { class: 'secondary', onclick: closeDialog }, 'Back'),
+      h('div', { class: 'rules' }, h('h4', {}, 'Delivery time'), h('p', {}, q.delivery_info || (q.recent_minutes ? `Recent orders of this service finished in about ${duration(q.recent_minutes)}.` : 'Depends on the service and current demand.'))),
+      q.description && h('div', { class: 'rules' }, h('h4', {}, 'About this service'), h('p', {}, q.description)),
+      rules(String(q.rules || '').split('\n').map(x => x.trim()), 'Rules'));
   }
 
   async function place(order) {
@@ -685,25 +716,30 @@ function qr(rows) {
 const step = (n, text) => h('div', { class: 'step' }, h('b', {}, String(n)), h('h3', {}, text));
 
 function depositDetail(id, base = '/deposits', back = '#funds') {
-  return [h('a', { class: 'button secondary', href: back }, 'All deposits'), load(base + '/' + id, (d, reload) => {
+  return [load(base + '/' + id, (d, reload) => {
     const hash = field('Transaction hash (0x…) or BscScan link', { autocomplete: 'off', maxlength: 200 });
     const open = ['Pending', 'Rejected', 'Failed'].includes(d.status);
-    const status = card(h('div', { class: 'line' }, h('span', {}, 'Status'), badge(d.status)), d.reason && h('p', {}, d.reason),
-      d.status === 'Confirmed' && line('Credited', usd(d.credited_amount)), d.tx_hash && muted(d.tx_hash));
     if (d.status === 'Verifying') {
       // Check again by itself while this screen stays open.
-      setTimeout(() => { if (status.isConnected && location.hash === `${back}/${id}`) reload(); }, 10000);
+      setTimeout(() => { if (location.hash === `${back}/${id}` && $('#view').isConnected) reload(); }, 10000);
     }
-    return [status,
+    return [
+      d.reason && errorText(d.reason),
+      d.status === 'Confirmed' && card(h('div', { class: 'line' }, badge(d.status), h('b', {}, usd(d.credited_amount) + ' added to your wallet')), muted(d.tx_hash)),
+      d.status === 'Verifying' && card(h('div', { class: 'line' }, h('span', {}, 'Checking your payment'), badge(d.status)), muted(d.tx_hash)),
       open && [
-        card(step(1, 'Send this exact amount'), h('div', { class: 'amount' }, `${d.pay_amount} USDT`), copyButton('Copy amount', d.pay_amount),
-          h('p', { class: 'warning' }, 'USDT on BNB Smart Chain (BEP20) only. The address must RECEIVE exactly this amount, including every decimal. If your exchange takes a fee, add it on top.')),
+        h('div', { class: 'card compact' }, step(1, 'Send this exact amount'), h('div', { class: 'amount' }, `${d.pay_amount} USDT`), copyButton('Copy amount', d.pay_amount)),
         card(step(2, 'To this address'), load(`${base}/${id}/qr`, q => qr(q.rows)), h('p', { class: 'address' }, d.receiving_address), copyButton('Copy address', d.receiving_address)),
         card(step(3, 'Paste the transaction hash'), hash.el, action('Verify payment', async () => {
           if (!/0x[0-9a-fA-F]{64}/.test(hash.value)) throw new ApiError('invalid', 'Enter the full transaction hash (66 characters, starting with 0x)');
           await post(`${base}/${id}/submit`, { tx_hash: hash.value }); await reload();
         }))],
-      d.status === 'Verifying' && [muted('Verification continues automatically. Your wallet is credited once the payment has enough confirmations.'), h('button', { class: 'secondary', onclick: reload }, 'Check again')]];
+      rules(open ? [
+        'Send USDT on BNB Smart Chain (BEP20) only.',
+        'The address must receive exactly the amount shown, including every decimal.',
+        'If your exchange takes a fee, add it on top.',
+        'After sending, paste the transaction hash above and tap Verify payment.',
+      ] : d.status === 'Verifying' ? ['Verification continues by itself.', 'Your wallet is credited once the payment has enough confirmations.'] : [])];
   })];
 }
 
@@ -736,7 +772,7 @@ async function signOut() {
 }
 
 /* ---------- Router ---------- */
-const TABS = ['home', 'services', 'new', 'orders', 'wallet'];
+const TABS = ['home', 'services', 'new', 'orders', 'profile'];
 let booted = false;
 
 function render() {
@@ -767,7 +803,6 @@ function render() {
   $('#tabs').hidden = false;
   $('#tabs').classList.toggle('sub', !isTab);
   if (tg) { if (isTab) tg.BackButton.hide(); else tg.BackButton.show(); }
-  $('#refresh').hidden = ['new', 'services', 'security', 'settings', 'help', 'page', 'api-docs'].includes(key) || (key === 'support') || (key === 'ticket');
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.hash === '#' + key));
   view.replaceChildren(h('div', { class: 'stack' }, build(id)));
   window.scrollTo(0, 0);
@@ -783,14 +818,6 @@ async function loadConfig() {
 }
 
 async function boot() {
-  // One small refresh button for every data screen. On an order it also asks the server to check the status now.
-  $('#refresh').addEventListener('click', async e => {
-    const button = e.currentTarget, [name, id] = location.hash.slice(1).split('/');
-    button.classList.add('spin'); button.disabled = true;
-    if (name === 'order' && id) await post(`/orders/${id}/refresh`).catch(() => {});
-    render();
-    setTimeout(() => { button.classList.remove('spin'); button.disabled = false; }, 700);
-  });
   $('#theme-toggle').addEventListener('click', () => { store.set('theme', document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'); applyTheme(); });
   const collapse = on => document.body.classList.toggle('collapsed', on);
   collapse(store.get('collapsed') === '1');
@@ -812,6 +839,9 @@ async function boot() {
   booted = true;
   window.addEventListener('hashchange', render);
   render();
+  checkGate();
+  setInterval(() => { if (!document.hidden) checkGate(); }, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkGate(gate.open); });
   // Picks up maintenance mode while the app is open.
   setInterval(loadConfig, 60000);
 }
