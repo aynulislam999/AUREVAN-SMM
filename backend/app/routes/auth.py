@@ -6,7 +6,7 @@ from datetime import timedelta
 from ..core import (DUMMY_HASH, ApiError, audit, authenticate, check_password, email_of, hash_password, new_session,
                     now, password_of, rate_limit, rotate_session, sha, text)
 from ..database import db
-from ..services import mailer, telegram
+from ..services import mailer, telegram, twofa
 from .common import route
 
 SESSION_DAYS = 60
@@ -78,6 +78,7 @@ def register(req):
         _send_code(req, uid, email, "verify")
         return {"verification_required": True}
     with db.transaction() as tx:
+        twofa.record(tx, "user", uid, True, "password", req)
         return new_session(tx, req.cfg, "user", uid, req.ip, SESSION_DAYS)
 
 
@@ -90,12 +91,18 @@ def login(req):
         u = tx.one("SELECT * FROM users WHERE email=%s", email)
     ok = check_password(password, u["password_hash"] if u else DUMMY_HASH)
     if not u or not ok:
+        if u:
+            with db.transaction() as tx:
+                twofa.record(tx, "user", u["id"], False, "password", req)
         raise ApiError(401, "bad_credentials", "Email or password is incorrect")
     if u["status"] != "active":
         raise ApiError(403, "suspended", "This account is suspended. Contact support.")
     if req.cfg.require_verification and not u["email_verified"]:
         raise ApiError(403, "unverified", "Verify your email first")
     with db.transaction() as tx:
+        u = tx.one("SELECT * FROM users WHERE id=%s FOR UPDATE", u["id"])
+        twofa.require(tx, req.cfg, "user", u, req.body.get("otp"), req.ip)
+        twofa.record(tx, "user", u["id"], True, "password", req)
         return new_session(tx, req.cfg, "user", u["id"], req.ip, SESSION_DAYS)
 
 
@@ -135,13 +142,15 @@ def reset(req):
     email, password = email_of(req.body), password_of(req.body)
     rate_limit(f"reset:{email}", 10, 3600)
     with db.transaction() as tx:
-        u = tx.one("SELECT id FROM users WHERE email=%s", email)
+        u = tx.one("SELECT id, status FROM users WHERE email=%s", email)
     if not u or not _use_code(u["id"], "reset", str(req.body.get("code", ""))):
         raise ApiError(422, "bad_code", "The code is wrong or expired")
     with db.transaction() as tx:
         tx.all("UPDATE users SET password_hash=%s, email_verified=TRUE WHERE id=%s", hash_password(password), u["id"])
         tx.all("UPDATE sessions SET revoked_at=now() WHERE kind='user' AND subject_id=%s", u["id"])
-        telegram.unlink(tx, u["id"])
+        # A blocked account keeps its Telegram link, so it cannot be replaced by a new one.
+        if u["status"] == "active":
+            telegram.unlink(tx, u["id"])
         audit(tx, "user", u["id"], "user.password_reset", u["id"], ip=req.ip)
     return {"ok": True}
 
@@ -155,6 +164,7 @@ def verify_email(req):
         raise ApiError(422, "bad_code", "The code is wrong or expired")
     with db.transaction() as tx:
         tx.all("UPDATE users SET email_verified=TRUE WHERE id=%s", u["id"])
+        twofa.record(tx, "user", u["id"], True, "password", req)
         return new_session(tx, req.cfg, "user", u["id"], req.ip, SESSION_DAYS)
 
 

@@ -7,7 +7,7 @@ from ..core import (DEFAULTS, DUMMY_HASH, ApiError, audit, authenticate, check_p
                     integer, new_session, notify, now, password_of, put_setting, rate_limit, rotate_session, set_secret,
                     setting, text)
 from ..database import db
-from ..services import catalog, deposits, mailer, orders, pricing, provider, push, wallet
+from ..services import catalog, deposits, mailer, orders, pricing, provider, push, twofa, wallet
 from .common import route
 
 B = "/api/admin"
@@ -79,6 +79,9 @@ def login(req):
             audit(tx, "admin", a["id"] if a else None, "admin.login_failed", email, ip=req.ip)
             result = None
         else:
+            a = tx.one("SELECT * FROM admins WHERE id=%s FOR UPDATE", a["id"])
+            twofa.require(tx, req.cfg, "admin", a, req.body.get("otp"), req.ip)
+            twofa.record(tx, "admin", a["id"], True, "password", req)
             tx.all("UPDATE admins SET failed_logins=0, locked_until=NULL WHERE id=%s", a["id"])
             audit(tx, "admin", a["id"], "admin.login", email, ip=req.ip)
             result = new_session(tx, req.cfg, "admin", a["id"], req.ip, 1)
@@ -88,6 +91,7 @@ def login(req):
 
 
 def refresh(req):
+    rate_limit(f"admin-refresh:{req.ip}", 120, 900)
     with db.transaction() as tx:
         result = rotate_session(tx, req.cfg, "admin", str(req.body.get("refresh_token") or ""))
         if result and not tx.val("SELECT active FROM admins WHERE id=%s", result.pop("subject_id")):
@@ -104,7 +108,7 @@ def logout(tx, req, aid):
 
 
 def me(tx, req, aid):
-    a = tx.one("SELECT email, role FROM admins WHERE id=%s", aid)
+    a = tx.one("SELECT email, role, totp_enabled FROM admins WHERE id=%s", aid)
     a["permissions"] = [r["permission"] for r in tx.all("SELECT permission FROM role_permissions WHERE role=%s", a["role"])]
     return a
 
@@ -116,6 +120,33 @@ def own_password(tx, req, aid):
     tx.all("UPDATE admins SET password_hash=%s WHERE id=%s", hash_password(new), aid)
     tx.all("UPDATE sessions SET revoked_at=now() WHERE kind='admin' AND subject_id=%s AND id<>%s", aid, req.sid)
     _log(tx, req, aid, "admin.password_change", aid)
+    return {"ok": True}
+
+
+def _own(tx, req, aid):
+    a = tx.one("SELECT * FROM admins WHERE id=%s FOR UPDATE", aid)
+    if "password" in req.body and not check_password(str(req.body["password"])[:128], a["password_hash"]):
+        raise ApiError(403, "bad_password", "Password is incorrect")
+    return a
+
+
+def twofa_setup(tx, req, aid):
+    req.body.setdefault("password", "")
+    return twofa.begin(tx, req.cfg, "admin", _own(tx, req, aid))
+
+
+def twofa_enable(tx, req, aid):
+    result = twofa.enable(tx, req.cfg, "admin", _own(tx, req, aid), req.body.get("code"))
+    tx.all("UPDATE sessions SET revoked_at=now() WHERE kind='admin' AND subject_id=%s AND id<>%s", aid, req.sid)
+    _log(tx, req, aid, "admin.2fa_on", aid)
+    return result
+
+
+def twofa_disable(tx, req, aid):
+    req.body.setdefault("password", "")
+    twofa.require(tx, req.cfg, "admin", _own(tx, req, aid), req.body.get("code"), req.ip)
+    twofa.remove(tx, "admin", aid)
+    _log(tx, req, aid, "admin.2fa_off", aid)
     return {"ok": True}
 
 
@@ -162,7 +193,7 @@ def customers(tx, req, aid):
 
 def customer(tx, req, aid):
     uid = _id(req)
-    u = tx.one("SELECT u.id, u.email, u.name, u.status, u.can_order, u.can_deposit, u.referral_code, u.pricing_group_id, w.balance, u.created_at "
+    u = tx.one("SELECT u.id, u.email, u.name, u.status, u.can_order, u.can_deposit, u.referral_code, u.pricing_group_id, u.totp_enabled, w.balance, u.created_at "
                "FROM users u JOIN wallets w ON w.user_id=u.id WHERE u.id=%s", uid)
     if not u:
         raise ApiError(404, "not_found", "Customer not found")
@@ -170,6 +201,7 @@ def customer(tx, req, aid):
     u["deposits"] = tx.all("SELECT id, pay_amount, status, tx_hash, created_at FROM deposits WHERE user_id=%s ORDER BY id DESC LIMIT 50", uid)
     u["ledger"] = tx.all("SELECT id, type, amount, balance_after, description, admin_id, created_at FROM wallet_transactions WHERE user_id=%s ORDER BY id DESC LIMIT 100", uid)
     u["activity"] = tx.all("SELECT action, target, ip, created_at FROM audit_logs WHERE actor_kind='user' AND actor_id=%s ORDER BY id DESC LIMIT 50", uid)
+    u["logins"] = tx.all("SELECT ok, method, ip, agent, created_at FROM login_events WHERE kind='user' AND subject_id=%s ORDER BY id DESC LIMIT 30", uid)
     u["api_access"] = tx.one("SELECT id, status FROM resellers WHERE user_id=%s", uid)
     u["referred"] = tx.all("SELECT u.email, r.blocked, r.flag, r.created_at FROM referrals r JOIN users u ON u.id=r.referee_id WHERE r.referrer_id=%s LIMIT 50", uid)
     return u
@@ -181,13 +213,16 @@ def customer_update(tx, req, aid):
         raise ApiError(404, "not_found", "Customer not found")
     if "status" in req.body:
         status = req.body["status"]
-        if status not in ("active", "suspended"):
-            raise ApiError(422, "invalid", "status must be active or suspended")
+        if status not in ("active", "suspended", "banned"):
+            raise ApiError(422, "invalid", "status must be active, suspended or banned")
         tx.all("UPDATE users SET status=%s WHERE id=%s", status, uid)
-        if status == "suspended":
+        if status != "active":
             tx.all("UPDATE sessions SET revoked_at=now() WHERE kind='user' AND subject_id=%s", uid)
     if "name" in req.body:
         tx.all("UPDATE users SET name=%s WHERE id=%s", text(req.body, "name", 1, 100), uid)
+    if req.body.get("reset_2fa") is True:
+        twofa.remove(tx, "user", uid)
+        tx.all("UPDATE sessions SET revoked_at=now() WHERE kind='user' AND subject_id=%s", uid)
     for flag in ("can_order", "can_deposit"):
         if flag in req.body:
             tx.all(f"UPDATE users SET {flag}=%s WHERE id=%s", req.body[flag] is True, uid)
@@ -673,7 +708,8 @@ def payment_test(req, aid):
 
 # ---------- admins and logs ----------
 def admin_list(tx, req, aid):
-    return {"items": tx.all("SELECT id, email, role, active, created_at FROM admins ORDER BY id"),
+    return {"items": tx.all("SELECT id, email, role, active, totp_enabled, created_at, "
+                            "(SELECT max(created_at) FROM login_events e WHERE e.kind='admin' AND e.subject_id=admins.id) AS last_login FROM admins ORDER BY id"),
             "roles": [r["name"] for r in tx.all("SELECT name FROM roles ORDER BY name")]}
 
 
@@ -689,6 +725,8 @@ def admin_save(tx, req, aid):
         tx.all("UPDATE admins SET role=%s, active=%s WHERE id=%s", role, active, target)
         if req.body.get("password"):
             tx.all("UPDATE admins SET password_hash=%s WHERE id=%s", hash_password(password_of(req.body)), target)
+        if req.body.get("reset_2fa") is True and target != aid:
+            twofa.remove(tx, "admin", target)
         if target != aid:
             tx.all("UPDATE sessions SET revoked_at=now() WHERE kind='admin' AND subject_id=%s", target)
         _log(tx, req, aid, "admin.update", target, f"{role} active={active}")
@@ -723,6 +761,7 @@ def N(path, perm, fn):
 ROUTES = [
     route(B + "/login", "POST", login), route(B + "/refresh", "POST", refresh),
     P("/logout", None, logout), G("/me", None, me), P("/password", None, own_password),
+    P("/2fa/setup", None, twofa_setup), P("/2fa/enable", None, twofa_enable), P("/2fa/disable", None, twofa_disable),
     G("/dashboard", "dashboard.view", dashboard),
     G("/customers", "customers.view", customers), G("/customers/{id}", "customers.view", customer),
     P("/customers/{id}", "customers.manage", customer_update), P("/customers/{id}/adjust", "wallet.manage", adjust),

@@ -2,9 +2,10 @@
 import ipaddress
 import secrets
 
-from ..core import ApiError, audit, check_password, rate_limit, text
+from ..core import (ApiError, audit, check_password, email_of, hash_password, integer, password_of, rate_limit,
+                    text)
 from ..database import db
-from ..services import deposits
+from ..services import deposits, twofa
 from .common import route
 from .customer import B, authed, get, post
 from .reseller import key_hash
@@ -162,7 +163,83 @@ def outside_transaction(fn):
 
 
 P = "/reseller"
+# ---------- account security ----------
+def _me(tx, uid):
+    return tx.one("SELECT * FROM users WHERE id=%s FOR UPDATE", uid)
+
+
+def _reauth(tx, uid, body):
+    u = _me(tx, uid)
+    if not u["password_set"]:
+        raise ApiError(409, "no_password", "Set an email and password first")
+    rate_limit(f"confirm:{uid}", 10, 900)
+    if not check_password(str(body.get("password") or "")[:128], u["password_hash"]):
+        raise ApiError(403, "bad_password", "Password is incorrect")
+    return u
+
+
+def security(tx, req, uid):
+    u = tx.one("SELECT totp_enabled, password_set FROM users WHERE id=%s", uid)
+    u["recovery_codes_left"] = tx.val("SELECT count(*) FROM recovery_codes WHERE kind='user' AND subject_id=%s", uid)
+    u["logins"] = tx.all("SELECT ok, method, ip, agent, created_at FROM login_events WHERE kind='user' AND subject_id=%s "
+                         "ORDER BY id DESC LIMIT 30", uid)
+    return u
+
+
+def twofa_setup(tx, req, uid):
+    return twofa.begin(tx, req.cfg, "user", _reauth(tx, uid, req.body))
+
+
+def twofa_enable(tx, req, uid):
+    result = twofa.enable(tx, req.cfg, "user", _me(tx, uid), req.body.get("code"))
+    tx.all("UPDATE sessions SET revoked_at=now() WHERE kind='user' AND subject_id=%s AND id<>%s", uid, req.sid)
+    audit(tx, "user", uid, "user.2fa_on", uid, ip=req.ip)
+    return result
+
+
+def twofa_disable(tx, req, uid):
+    u = _reauth(tx, uid, req.body)
+    twofa.require(tx, req.cfg, "user", u, req.body.get("code"), req.ip)
+    twofa.remove(tx, "user", uid)
+    audit(tx, "user", uid, "user.2fa_off", uid, ip=req.ip)
+    return {"ok": True}
+
+
+def credentials(tx, req, uid):
+    """For accounts created from Telegram: add a real email and password, once."""
+    u = _me(tx, uid)
+    if u["password_set"]:
+        raise ApiError(409, "set", "This account already has a password")
+    email, password = email_of(req.body), password_of(req.body)
+    if email.endswith(".invalid") or tx.one("SELECT 1 AS x FROM users WHERE email=%s", email):
+        raise ApiError(409, "email_taken", "That email cannot be used")
+    tx.all("UPDATE users SET email=%s, password_hash=%s, password_set=TRUE, email_verified=%s WHERE id=%s",
+           email, hash_password(password), not req.cfg.require_verification, uid)
+    audit(tx, "user", uid, "user.set_credentials", uid, ip=req.ip)
+    return {"ok": True}
+
+
+def favorites(tx, req, uid):
+    return {"ids": [r["service_id"] for r in tx.all("SELECT service_id FROM favorites WHERE user_id=%s ORDER BY created_at DESC", uid)]}
+
+
+def favorite(tx, req, uid):
+    sid = integer(req.path["id"], "id", 1)
+    if req.body.get("on") is True:
+        if not tx.one("SELECT 1 AS x FROM services WHERE id=%s AND enabled", sid):
+            raise ApiError(404, "not_found", "This service is not available")
+        if tx.val("SELECT count(*) FROM favorites WHERE user_id=%s", uid) >= 100:
+            raise ApiError(409, "limit", "You can keep up to 100 favorites")
+        tx.all("INSERT INTO favorites(user_id,service_id) VALUES (%s,%s) ON CONFLICT DO NOTHING", uid, sid)
+    else:
+        tx.all("DELETE FROM favorites WHERE user_id=%s AND service_id=%s", uid, sid)
+    return favorites(tx, req, uid)
+
+
 ROUTES = [
+    get("/security", security), post("/security/2fa/setup", twofa_setup), post("/security/2fa/enable", twofa_enable),
+    post("/security/2fa/disable", twofa_disable), post("/security/credentials", credentials),
+    get("/favorites", favorites), post("/favorites/{id}", favorite),
     get("/sessions", sessions), post("/sessions/revoke-others", revoke_others),
     get(P, overview), post(P + "/apply", apply), post(P + "/keys", key_create), post(P + "/keys/{id}/revoke", key_revoke),
     post(P + "/ips", ips),

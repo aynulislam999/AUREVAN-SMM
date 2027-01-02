@@ -1,9 +1,10 @@
 import hmac
+import secrets
 
-from ..core import ApiError, audit, new_session, rate_limit
+from ..core import ApiError, audit, hash_password, new_session, rate_limit
 from ..database import db
-from ..services import telegram
-from .auth import SESSION_DAYS
+from ..services import telegram, twofa
+from .auth import ALPHABET, SESSION_DAYS
 from .common import route
 from .customer import authed
 
@@ -21,15 +22,49 @@ def login(req):
     rate_limit(f"tg-login:{req.ip}", 30, 900)
     tg = telegram.verify_init_data(req.cfg, req.body.get("init_data"))
     with db.transaction() as tx:
-        u = tx.one("SELECT u.id, u.status, u.email_verified FROM telegram_links l JOIN users u ON u.id=l.user_id WHERE l.telegram_id=%s", tg["id"])
+        u = tx.one("SELECT u.* FROM telegram_links l JOIN users u ON u.id=l.user_id WHERE l.telegram_id=%s FOR UPDATE OF u", tg["id"])
         if not u:
             raise ApiError(404, "not_linked", "Sign in or create an account, then link this Telegram account.")
         if u["status"] != "active":
             raise ApiError(403, "suspended", "This account is suspended. Contact support.")
         if req.cfg.require_verification and not u["email_verified"]:
             raise ApiError(403, "unverified", "Verify your email first")
+        twofa.require(tx, req.cfg, "user", u, req.body.get("otp"), req.ip)
+        twofa.record(tx, "user", u["id"], True, "telegram", req)
         telegram.remember_chat(tx, u["id"], tg["id"])
         return new_session(tx, req.cfg, "user", u["id"], req.ip, SESSION_DAYS)
+
+
+def register(req):
+    """One tap in the Mini App creates an account from Telegram's signed identity."""
+    rate_limit(f"tg-register:{req.ip}", 10, 3600)
+    tg = telegram.verify_init_data(req.cfg, req.body.get("init_data"))
+    ref = str(req.body.get("referral_code") or "").strip().upper()[:20]
+    email = f"tg{tg['id']}@telegram.invalid"
+    name = " ".join(str(tg.get(k) or "") for k in ("first_name", "last_name")).strip()[:80]
+    with db.transaction() as tx:
+        tx.all("SELECT pg_advisory_xact_lock(727004, %s)", tg["id"] % 2_000_000_000)
+        if tx.one("SELECT 1 AS x FROM telegram_links WHERE telegram_id=%s", tg["id"]):
+            raise ApiError(409, "already_linked", "This Telegram account already has an AUREVAN account")
+        referrer = None
+        if ref:
+            referrer = tx.one("SELECT id FROM users WHERE referral_code=%s AND status='active'", ref)
+        code = "".join(secrets.choice(ALPHABET) for _ in range(8))
+        user = tx.one("INSERT INTO users(email,name,password_hash,referral_code,email_verified,password_set) "
+                      "VALUES (%s,%s,%s,%s,TRUE,FALSE) ON CONFLICT (email) DO NOTHING RETURNING id",
+                      email, name, hash_password(secrets.token_urlsafe(32)), code)
+        if not user:
+            raise ApiError(409, "exists", "This Telegram account was used before. Contact support to restore it.")
+        uid = user["id"]
+        tx.all("INSERT INTO wallets(user_id) VALUES (%s)", uid)
+        tx.all("INSERT INTO loyalty_accounts(user_id) VALUES (%s)", uid)
+        if referrer:
+            tx.all("INSERT INTO referrals(referee_id,referrer_id,blocked,flag) VALUES (%s,%s,FALSE,NULL)", uid, referrer["id"])
+        tx.all("INSERT INTO telegram_links(telegram_id,user_id,username) VALUES (%s,%s,%s)", tg["id"], uid, str(tg.get("username") or "")[:64])
+        telegram.remember_chat(tx, uid, tg["id"])
+        audit(tx, "user", uid, "user.register_telegram", uid, ip=req.ip)
+        twofa.record(tx, "user", uid, True, "telegram", req)
+        return new_session(tx, req.cfg, "user", uid, req.ip, SESSION_DAYS)
 
 
 def link(tx, req, uid):
@@ -46,6 +81,8 @@ def link(tx, req, uid):
 
 
 def unlink(tx, req, uid):
+    if not tx.val("SELECT password_set FROM users WHERE id=%s", uid):
+        raise ApiError(409, "no_password", "Set an email and password first, or you would lose this account")
     telegram.unlink(tx, uid)
     audit(tx, "user", uid, "telegram.unlink", uid, ip=req.ip)
     return {"ok": True}
@@ -54,6 +91,7 @@ def unlink(tx, req, uid):
 ROUTES = [
     route("/api/telegram/webhook", "POST", webhook),
     route("/api/v1/auth/telegram", "POST", login),
+    route("/api/v1/auth/telegram/register", "POST", register),
     route("/api/v1/telegram/link", "POST", authed(link)),
     route("/api/v1/telegram/unlink", "POST", authed(unlink)),
 ]

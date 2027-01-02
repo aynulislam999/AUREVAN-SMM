@@ -66,7 +66,8 @@ def _services(tx, uid, where="", params=(), tail="ORDER BY c.sort, s.sort, s.id 
     rows = tx.all("SELECT s.*, c.name AS category FROM services s JOIN categories c ON c.id=s.category_id "
                   f"WHERE s.enabled AND s.available AND c.active {where} {tail}", *params)
     book = pricing.Book(tx, uid)
-    return [catalog.public_view(s, markup, book.price(s)) for s in rows]
+    liked = {r["service_id"] for r in tx.all("SELECT service_id FROM favorites WHERE user_id=%s", uid)}
+    return [{**catalog.public_view(s, markup, book.price(s)), "favorite": s["id"] in liked} for s in rows]
 
 
 def dashboard(tx, req, uid):
@@ -108,6 +109,9 @@ def services(tx, req, uid):
     if req.query.get("q"):
         where += " AND (s.display_name ILIKE %s OR s.description ILIKE %s)"
         params += [_like(req.query["q"][:80])] * 2
+    if req.query.get("favorites") == "true":
+        where += " AND s.id IN (SELECT service_id FROM favorites WHERE user_id=%s)"
+        params.append(uid)
     for flag in ("refill", "cancel"):
         if req.query.get(flag) == "true":
             where += f" AND s.{flag}"
@@ -266,7 +270,9 @@ def ticket_reply(tx, req, uid):
 
 
 def profile(tx, req, uid):
-    u = tx.one("SELECT email, name, referral_code, notifications_enabled, marketing_email, email_verified, created_at FROM users WHERE id=%s", uid)
+    u = tx.one("SELECT email, name, referral_code, notifications_enabled, marketing_email, email_verified, created_at, password_set, totp_enabled FROM users WHERE id=%s", uid)
+    if not u["password_set"]:
+        u["email"] = ""
     base = req.cfg.public_url
     u["referral_link"] = f"{base}/r/{u['referral_code']}" if base else ""
     u["telegram_linked"] = tx.val("SELECT count(*) FROM telegram_links WHERE user_id=%s", uid) > 0
