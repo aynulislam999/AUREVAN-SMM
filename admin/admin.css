@@ -66,3 +66,7 @@ td form.grid{display:flex;align-items:end}
 #app{transition:grid-template-columns .2s}#collapse{width:100%;margin-top:14px}
 @media (min-width:801px){body.collapsed #app{grid-template-columns:72px minmax(0,1fr)}body.collapsed aside{padding:16px 9px}body.collapsed nav a span,body.collapsed .brand strong,body.collapsed .section{display:none}body.collapsed nav a{justify-content:center}}
 @media (max-width:800px){#collapse{display:none}header h2{font-size:18px}input,select,button{min-height:42px}}
+.between{justify-content:space-between;align-items:center}.people{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:12px}
+.person{align-items:center;text-align:center;overflow-wrap:anywhere}.person h3{margin:0}.person p{margin:0}.person .toolbar{justify-content:center}
+.avatar{width:56px;height:56px;border-radius:50%;display:grid;place-items:center;font-size:22px;font-weight:700;color:var(--on-accent);background:linear-gradient(135deg,var(--accent),var(--teal))}
+.qr{width:220px;height:220px;align-self:center;background:#fff;border-radius:12px}

@@ -30,7 +30,7 @@ async function api(path, body, retried) {
     if (access) return api(path, body, true);
   }
   if (res.status === 401 && path !== '/login') { setTokens(null); showLogin(); }
-  if (!res.ok) throw new Error(data.error?.message || 'Request failed');
+  if (!res.ok) throw Object.assign(new Error(data.error?.message || 'Request failed'), { code: data.error?.code });
   return data;
 }
 
@@ -317,9 +317,17 @@ const pages = {
   admins: ['Roles & Admins', 'admins.manage', async () => {
     const d = await api('/admins');
     const edit = a => openModal(a ? a.email : 'New administrator', form(
-      [...(a ? [] : [['email', 'Email', 'email']]), ['password', a ? 'New password (blank keeps)' : 'Password (12+ characters)', 'password'], ['role', 'Role', 'select', a?.role || 'support_manager', d.roles.map(r => [r, ROLES[r] || r])], ['active', 'Active', 'checkbox', a ? a.active : true]],
+      [...(a ? [] : [['email', 'Email', 'email']]), ['password', a ? 'New password (blank keeps)' : 'Password (12+ characters)', 'password'], ['role', 'Role', 'select', a?.role || 'support_manager', d.roles.map(r => [r, ROLES[r] || r])],
+        ['active', 'Active', 'checkbox', a ? a.active : true], ...(a?.totp_enabled ? [['reset_2fa', 'Turn off their two-step sign-in (lost phone)', 'checkbox']] : [])],
       'Save', async v => { await api('/admins', a ? { ...v, id: a.id } : v); $('#modal').close(); render(); }));
-    return [h('div', { class: 'toolbar' }, button('New administrator', () => edit(), 'primary')), table([['Email', 'email'], ['Role', a => ROLES[a.role] || a.role], ['Active', a => a.active ? 'Yes' : 'No'], ['Created', a => date(a.created_at)], ['', a => button('Edit', () => edit(a))]], d.items)];
+    const badge = (on, yes, no) => h('span', { class: 'badge ' + (on ? 'good' : 'bad') }, on ? yes : no);
+    return [h('div', { class: 'toolbar between' }, h('p', { class: 'muted' }, `${d.items.length} administrators · ${d.items.filter(a => a.active).length} active · ${d.items.filter(a => a.totp_enabled).length} with two-step sign-in`), button('New administrator', () => edit(), 'primary')),
+      h('div', { class: 'people' }, d.items.map(a => h('div', { class: 'card person' },
+        h('div', { class: 'avatar', 'aria-hidden': 'true' }, a.email.charAt(0).toUpperCase()),
+        h('h3', {}, a.email), h('p', { class: 'muted' }, ROLES[a.role] || a.role),
+        h('div', { class: 'toolbar' }, badge(a.active, 'Active', 'Disabled'), badge(a.totp_enabled, '2-step on', '2-step off')),
+        h('small', { class: 'muted' }, 'Last sign-in: ' + date(a.last_login)),
+        button('Edit', () => edit(a)))))];
   }],
 
   logs: ['Audit Logs', 'logs.view', () => list({ path: '/logs', columns: () => [['When', r => date(r.created_at)], ['Actor', r => `${r.actor_kind} ${r.actor_id ?? ''}`], ['Action', 'action'], ['Target', 'target'], ['Detail', 'detail'], ['IP', 'ip']] })],
@@ -343,7 +351,7 @@ const pages = {
     return [h('div', { class: 'toolbar' }, button('Check again', render)), table([['Check', 'name'], ['State', c => h('span', { class: 'badge ' + (c.ok ? 'good' : 'bad') }, c.ok ? 'OK' : 'Attention')], ['Detail', 'detail']], d.checks)];
   }],
 
-  account: ['My account', null, () => [h('div', { class: 'card' }, h('p', {}, `${me.email} · ${me.role}`), form([['current_password', 'Current password', 'password'], ['new_password', 'New password', 'password']], 'Change password', v => api('/password', v)))]],
+  account: ['My account', null, async () => { me = await api('/me'); return [h('div', { class: 'card' }, h('p', {}, `${me.email} · ${ROLES[me.role] || me.role}`), form([['current_password', 'Current password', 'password'], ['new_password', 'New password', 'password']], 'Change password', v => api('/password', v))), adminTwoStep()]; }],
 };
 
 function campaignForm(c, done) {
@@ -414,7 +422,9 @@ async function customerModal(id, reload) {
   openModal(u.email,
     h('p', {}, `Balance ${usd(u.balance)} · ${u.status} · referral code ${u.referral_code}`),
     can('customers.manage') && h('div', { class: 'toolbar' },
-      button(u.status === 'active' ? 'Suspend' : 'Reactivate', () => update({ status: u.status === 'active' ? 'suspended' : 'active' }), 'danger'),
+      button(u.status === 'active' ? 'Suspend' : u.status === 'banned' ? 'Unban' : 'Reactivate', () => update({ status: u.status === 'active' ? 'suspended' : 'active' }), 'danger'),
+      u.status !== 'banned' && button('Ban', async () => { if (confirm(`Ban ${u.email}? They cannot sign in or use the API.`)) await update({ status: 'banned' }); }, 'danger'),
+      u.totp_enabled && button('Reset two-step sign-in', async () => { if (confirm('Only after you have confirmed who is asking. Continue?')) await update({ reset_2fa: true }); }),
       button(u.can_order ? 'Block ordering' : 'Allow ordering', () => update({ can_order: !u.can_order })),
       button(u.can_deposit ? 'Block deposits' : 'Allow deposits', () => update({ can_deposit: !u.can_deposit }))),
     can('wallet.manage') && h('div', {}, h('h3', {}, 'Wallet adjustment'), form([['kind', 'Type', 'select', 'admin_adjustment', [['admin_adjustment', 'Correction (+/-)'], ['refund', 'Refund'], ['promo_credit', 'Promotional credit']]], ['amount', 'Amount USD', 'number'], ['reason', 'Reason']], 'Apply', async v => {
@@ -428,6 +438,7 @@ async function customerModal(id, reload) {
     h('h3', {}, 'Orders'), table([['ID', 'id'], ['Service', 'service_name'], ['Charge', 'charge'], ['Status', 'status']], u.orders),
     h('h3', {}, 'Deposits'), table([['ID', 'id'], ['Amount', 'pay_amount'], ['Status', 'status'], ['Hash', 'tx_hash']], u.deposits),
     h('h3', {}, 'Referred customers'), table([['Email', 'email'], ['Flag', 'flag'], ['Blocked', r => r.blocked ? 'Yes' : 'No']], u.referred),
+    h('h3', {}, 'Sign-in history'), table([['Result', r => r.ok ? 'Signed in' : 'Failed'], ['Method', 'method'], ['IP', 'ip'], ['Device', 'agent'], ['When', r => date(r.created_at)]], u.logins),
     h('h3', {}, 'Activity'), table([['Action', 'action'], ['Target', 'target'], ['IP', 'ip'], ['When', r => date(r.created_at)]], u.activity));
   anyStep();
 }
@@ -497,6 +508,31 @@ const anyStep = () => document.querySelectorAll('#modal input[type=number], #vie
 function saveBlob(blob, name) {
   const url = URL.createObjectURL(blob), a = h('a', { href: url, download: name });
   document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+}
+
+function qrImage(rows) {
+  const ns = 'http://www.w3.org/2000/svg', size = rows.length + 8, svg = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
+  svg.setAttribute('viewBox', `0 0 ${size} ${size}`); svg.setAttribute('class', 'qr'); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Authenticator setup QR code');
+  path.setAttribute('d', rows.map((row, y) => [...row].map((c, x) => c === '1' ? `M${x + 4} ${y + 4}h1v1h-1z` : '').join('')).join(''));
+  svg.append(path);
+  return svg;
+}
+
+function adminTwoStep() {
+  const card = h('div', { class: 'card' }, h('h3', {}, 'Two-step sign-in (Google Authenticator)'));
+  if (me.totp_enabled) {
+    card.append(h('p', {}, 'On'), form([['password', 'Password', 'password'], ['code', 'Authenticator or recovery code']], 'Turn off', async v => { await api('/2fa/disable', v); render(); }));
+    return card;
+  }
+  card.append(h('p', { class: 'muted' }, 'Strongly recommended for every administrator.'), form([['password', 'Password', 'password']], 'Set up', async v => {
+    const setup = await api('/2fa/setup', v);
+    card.replaceChildren(h('h3', {}, 'Scan with Google Authenticator'), qrImage(setup.rows), h('p', { class: 'secret' }, setup.secret),
+      form([['code', '6-digit code']], 'Turn on', async x => {
+        const r = await api('/2fa/enable', x);
+        card.replaceChildren(h('h3', {}, 'Recovery codes, shown only now'), h('p', { class: 'secret' }, r.recovery_codes.join('  ')), button('I have saved them', render, 'primary'));
+      }));
+  }));
+  return card;
 }
 
 async function userPricing(id) {
@@ -637,8 +673,12 @@ $('#login-form').addEventListener('submit', async e => {
   try {
     setTokens(await api('/login', Object.fromEntries(new FormData(e.target))));
     e.target.reset();
+    $('#otp-row').hidden = true;
     await start();
-  } catch (err) { $('#login-error').textContent = err.message; }
+  } catch (err) {
+    if (err.code === 'otp_required') { $('#otp-row').hidden = false; $('#otp-row input').focus(); }
+    $('#login-error').textContent = err.message;
+  }
 });
 $('#logout').addEventListener('click', () => run(async () => { try { await api('/logout', {}); } finally { setTokens(null); showLogin(); } }));
 $('#menu').addEventListener('click', () => $('#side').classList.toggle('open'));
