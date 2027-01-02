@@ -5,7 +5,7 @@ from reportlab.graphics.barcode import qrencoder
 
 from ..core import (ApiError, authenticate, check_password, hash_password, integer, password_of, rate_limit, setting, text)
 from ..database import db
-from ..services import catalog, deposits, orders, pricing, rewards, telegram
+from ..services import catalog, deposits, gate, orders, pricing, rewards, telegram
 from .common import route
 
 B = "/api/v1"
@@ -27,6 +27,9 @@ def authed(fn, restricted=False):
     def handler(req):
         with db.transaction() as tx:
             uid, sid = _auth(tx, req, restricted)
+        # Asking Telegram is a network call, so it happens outside any transaction.
+        gate.require(req.cfg, uid)
+        with db.transaction() as tx:
             req.sid = sid
             return fn(tx, req, uid)
     return handler
@@ -100,12 +103,24 @@ def categories(tx, req, uid):
                             "(SELECT 1 FROM services s WHERE s.category_id=c.id AND s.enabled AND s.available) ORDER BY sort, name")}
 
 
+def platforms(tx, req, uid):
+    """The buttons on the New order screen: one per platform that has something to order."""
+    counts = {r["key"]: r["n"] for r in tx.all(
+        f"SELECT {catalog.PLATFORM_SQL} AS key, count(*) AS n FROM services s JOIN categories c ON c.id=s.category_id "
+        "WHERE s.enabled AND s.available AND c.active GROUP BY 1")}
+    logos = {r["key"]: r["data"] for r in tx.all("SELECT key, data FROM platform_logos")}
+    return {"items": [{"key": k, "name": n, "count": counts[k], "logo": logos.get(k)} for k, n, _ in catalog.PLATFORMS if k in counts]}
+
+
 def services(tx, req, uid):
     limit, offset = req.page()
     where, params = "", []
     if req.query.get("category_id"):
         where += " AND s.category_id=%s"
         params.append(integer(req.query["category_id"], "category_id", 1))
+    if req.query.get("platform"):
+        where += f" AND {catalog.PLATFORM_SQL}=%s"
+        params.append(req.query["platform"][:20])
     if req.query.get("q"):
         where += " AND (s.display_name ILIKE %s OR s.description ILIKE %s)"
         params += [_like(req.query["q"][:80])] * 2
@@ -128,13 +143,20 @@ def service(tx, req, uid):
 def order_quote(tx, req, uid):
     q = orders.quote(tx, uid, req.body)
     balance = tx.val("SELECT balance FROM wallets WHERE user_id=%s", uid)
-    return {"subtotal": q["subtotal"], "discount": q["discount"], "total": q["total"],
+    s = q["service"]
+    minutes = tx.val("SELECT avg(EXTRACT(EPOCH FROM (h.created_at - o.created_at)))/60 FROM "
+                     "(SELECT id, created_at FROM orders WHERE service_id=%s AND status='Completed' ORDER BY id DESC LIMIT 20) o "
+                     "JOIN order_status_history h ON h.order_id=o.id AND h.status='Completed'", s["id"])
+    return {"delivery_info": s["delivery_info"], "description": s["description"], "rules": setting(tx, "order_rules"),
+            "recent_minutes": None if minutes is None else max(1, int(minutes)),
+            "subtotal": q["subtotal"], "discount": q["discount"], "total": q["total"],
             "balance": balance, "sufficient": balance >= q["total"]}
 
 
 def order_create(req):
     with db.transaction() as tx:
         uid, _ = _auth(tx, req, restricted=True)
+    gate.require(req.cfg, uid)
     rate_limit(f"order:{uid}", 30, 60)
     return orders.place(req.cfg, uid, req.body, req.headers.get("idempotency-key"))
 
@@ -269,12 +291,19 @@ def ticket_reply(tx, req, uid):
     return ticket_get(tx, req, uid)
 
 
+def referral_link(tx, req, uid, code):
+    """Telegram-made accounts share the bot; everyone else shares the website."""
+    bot = telegram.known_username(req.cfg)
+    if bot and tx.val("SELECT telegram_signup_id FROM users WHERE id=%s", uid) is not None:
+        return f"https://t.me/{bot}?start=ref_{code}"
+    return f"{req.cfg.public_url}/r/{code}" if req.cfg.public_url else ""
+
+
 def profile(tx, req, uid):
     u = tx.one("SELECT email, name, referral_code, notifications_enabled, marketing_email, email_verified, created_at, password_set, totp_enabled FROM users WHERE id=%s", uid)
     if not u["password_set"]:
         u["email"] = ""
-    base = req.cfg.public_url
-    u["referral_link"] = f"{base}/r/{u['referral_code']}" if base else ""
+    u["referral_link"] = referral_link(tx, req, uid, u["referral_code"])
     tg = tx.one("SELECT telegram_id, username FROM telegram_links WHERE user_id=%s", uid)
     u["telegram_linked"] = bool(tg)
     u["telegram"] = {"id": str(tg["telegram_id"]), "username": tg["username"]} if tg else None
@@ -304,9 +333,11 @@ def change_password(tx, req, uid):
 
 def referrals(tx, req, uid):
     s = tx.one("SELECT count(*) AS invited FROM referrals WHERE referrer_id=%s", uid)
-    s.update(tx.one("SELECT count(*) AS rewarded, COALESCE(SUM(amount),0) AS earned FROM referral_rewards WHERE referrer_id=%s", uid))
-    s["history"] = tx.all("SELECT r.created_at AS joined_at, w.amount FROM referrals r LEFT JOIN referral_rewards w ON w.referee_id=r.referee_id "
-                          "WHERE r.referrer_id=%s ORDER BY r.created_at DESC LIMIT 100", uid)
+    s.update(tx.one("SELECT count(DISTINCT referee_id) AS rewarded, COALESCE(SUM(amount),0) AS earned FROM referral_rewards WHERE referrer_id=%s", uid))
+    s["history"] = tx.all("SELECT u.name, r.tag, r.blocked, r.created_at AS joined_at, "
+                          "(SELECT sum(amount) FROM referral_rewards w WHERE w.referee_id=r.referee_id) AS amount "
+                          "FROM referrals r JOIN users u ON u.id=r.referee_id WHERE r.referrer_id=%s ORDER BY r.created_at DESC LIMIT 100", uid)
+    s["percent"] = setting(tx, "referral_percent")
     s["enabled"], s["reward"] = setting(tx, "referral_enabled"), setting(tx, "referral_reward")
     s.update({k: v for k, v in profile(tx, req, uid).items() if k in ("referral_code", "referral_link")})
     return s
@@ -337,6 +368,7 @@ def post(path, fn, restricted=False):
 
 
 ROUTES = [
+    get("/platforms", platforms),
     route(B + "/config", "GET", config),
     get("/dashboard", dashboard), get("/categories", categories), get("/services", services), get("/services/{id}", service),
     post("/orders/quote", order_quote, restricted=True), route(B + "/orders", "POST", order_create),

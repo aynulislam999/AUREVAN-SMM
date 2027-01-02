@@ -3,10 +3,10 @@ import secrets
 
 from ..core import ApiError, audit, hash_password, new_session, rate_limit
 from ..database import db
-from ..services import telegram, twofa
+from ..services import gate, referrals, telegram, twofa
 from .auth import ALPHABET, SESSION_DAYS
 from .common import route
-from .customer import authed
+from .customer import _auth, authed
 
 
 def webhook(req):
@@ -31,6 +31,7 @@ def login(req):
             raise ApiError(403, "unverified", "Verify your email first")
         twofa.require(tx, req.cfg, "user", u, req.body.get("otp"), req.ip)
         twofa.record(tx, "user", u["id"], True, "telegram", req)
+        referrals.remember_device(tx, u["id"], req.body.get("device_id"))
         telegram.remember_chat(tx, u["id"], tg["id"])
         tx.all("UPDATE telegram_links SET username=%s WHERE telegram_id=%s", str(tg.get("username") or "")[:64], tg["id"])
         return new_session(tx, req.cfg, "user", u["id"], req.ip, SESSION_DAYS)
@@ -67,8 +68,10 @@ def register(req):
         uid = user["id"]
         tx.all("INSERT INTO wallets(user_id) VALUES (%s)", uid)
         tx.all("INSERT INTO loyalty_accounts(user_id) VALUES (%s)", uid)
+        tx.all("UPDATE users SET telegram_signup_id=%s, signup_ip=%s WHERE id=%s", tg["id"], req.ip, uid)
         if referrer:
-            tx.all("INSERT INTO referrals(referee_id,referrer_id,blocked,flag) VALUES (%s,%s,FALSE,NULL)", uid, referrer["id"])
+            referrals.attach(tx, referrer["id"], uid, req.body.get("device_id"), req.ip)
+        referrals.remember_device(tx, uid, req.body.get("device_id"))
         tx.all("INSERT INTO telegram_links(telegram_id,user_id,username) VALUES (%s,%s,%s)", tg["id"], uid, str(tg.get("username") or "")[:64])
         telegram.remember_chat(tx, uid, tg["id"])
         audit(tx, "user", uid, "user.register_telegram", uid, ip=req.ip)
@@ -110,7 +113,17 @@ def unlink(tx, req, uid):
     return {"ok": True}
 
 
+def membership(req):
+    """Which required chats this customer has not joined. Only Telegram-made accounts are ever asked."""
+    with db.transaction() as tx:
+        uid, _ = _auth(tx, req)
+        referrals.remember_device(tx, uid, req.query.get("device"))
+    telegram.bot_username(req.cfg)
+    return {"missing": gate.missing_for_user(req.cfg, uid, fresh=req.query.get("fresh") == "true")}
+
+
 ROUTES = [
+    route("/api/v1/telegram/membership", "GET", membership),
     route("/api/telegram/webhook", "POST", webhook),
     route("/api/v1/auth/telegram", "POST", login),
     route("/api/v1/auth/telegram/register", "POST", register),

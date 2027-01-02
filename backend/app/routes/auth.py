@@ -6,7 +6,7 @@ from datetime import timedelta
 from ..core import (DUMMY_HASH, ApiError, audit, authenticate, check_password, email_of, hash_password, new_session,
                     now, password_of, rate_limit, rotate_session, sha, text)
 from ..database import db
-from ..services import mailer, telegram, twofa
+from ..services import mailer, referrals, telegram, twofa
 from .common import route
 
 SESSION_DAYS = 60
@@ -51,7 +51,7 @@ def register(req):
     with db.transaction() as tx:
         referrer = None
         if ref:
-            referrer = tx.one("SELECT id, email, device_hash FROM users WHERE referral_code=%s AND status='active'", ref)
+            referrer = tx.one("SELECT id, email FROM users WHERE referral_code=%s AND status='active'", ref)
             if not referrer:
                 raise ApiError(422, "invalid_referral", "That referral code does not exist")
         code = "".join(secrets.choice(ALPHABET) for _ in range(8))
@@ -66,13 +66,9 @@ def register(req):
             def canonical(e):
                 local, domain = e.split("@")
                 return re.sub(r"\+.*", "", local).replace(".", "") + "@" + domain
-            flag = None
-            if canonical(referrer["email"]) == canonical(email):
-                flag = "Same mailbox as referrer"
-            elif device and referrer["device_hash"] == sha(device):
-                flag = "Same device as referrer"
-            tx.all("INSERT INTO referrals(referee_id,referrer_id,blocked,flag) VALUES (%s,%s,%s,%s)",
-                   uid, referrer["id"], flag is not None, flag)
+            referrals.attach(tx, referrer["id"], uid, device, req.ip, canonical(referrer["email"]) == canonical(email))
+        referrals.remember_device(tx, uid, device)
+        tx.all("UPDATE users SET signup_ip=%s WHERE id=%s", req.ip, uid)
         audit(tx, "user", uid, "user.register", uid, ip=req.ip)
     if req.cfg.require_verification:
         _send_code(req, uid, email, "verify")
@@ -103,6 +99,7 @@ def login(req):
         u = tx.one("SELECT * FROM users WHERE id=%s FOR UPDATE", u["id"])
         twofa.require(tx, req.cfg, "user", u, req.body.get("otp"), req.ip)
         twofa.record(tx, "user", u["id"], True, "password", req)
+        referrals.remember_device(tx, u["id"], req.body.get("device_id"))
         return new_session(tx, req.cfg, "user", u["id"], req.ip, SESSION_DAYS)
 
 
@@ -165,6 +162,7 @@ def verify_email(req):
     with db.transaction() as tx:
         tx.all("UPDATE users SET email_verified=TRUE WHERE id=%s", u["id"])
         twofa.record(tx, "user", u["id"], True, "password", req)
+        referrals.remember_device(tx, u["id"], req.body.get("device_id"))
         return new_session(tx, req.cfg, "user", u["id"], req.ip, SESSION_DAYS)
 
 

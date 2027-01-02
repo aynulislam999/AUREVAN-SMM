@@ -1,5 +1,6 @@
 """Admin API. External service IDs, external order IDs and integration secrets are never returned."""
 import json
+import re
 from datetime import timedelta
 from decimal import Decimal
 
@@ -7,7 +8,7 @@ from ..core import (DEFAULTS, DUMMY_HASH, ApiError, audit, authenticate, check_p
                     integer, new_session, notify, now, password_of, put_setting, rate_limit, rotate_session, set_secret,
                     setting, text)
 from ..database import db
-from ..services import catalog, deposits, mailer, orders, pricing, provider, push, twofa, wallet
+from ..services import catalog, deposits, gate, mailer, orders, pricing, provider, push, twofa, wallet
 from .common import route
 
 B = "/api/admin"
@@ -203,7 +204,7 @@ def customer(tx, req, aid):
     u["activity"] = tx.all("SELECT action, target, ip, created_at FROM audit_logs WHERE actor_kind='user' AND actor_id=%s ORDER BY id DESC LIMIT 50", uid)
     u["logins"] = tx.all("SELECT ok, method, ip, agent, created_at FROM login_events WHERE kind='user' AND subject_id=%s ORDER BY id DESC LIMIT 30", uid)
     u["api_access"] = tx.one("SELECT id, status FROM resellers WHERE user_id=%s", uid)
-    u["referred"] = tx.all("SELECT u.email, r.blocked, r.flag, r.created_at FROM referrals r JOIN users u ON u.id=r.referee_id WHERE r.referrer_id=%s LIMIT 50", uid)
+    u["referred"] = tx.all("SELECT u.email, u.name, r.tag, r.blocked, r.flag, r.created_at FROM referrals r JOIN users u ON u.id=r.referee_id WHERE r.referrer_id=%s LIMIT 50", uid)
     return u
 
 
@@ -491,8 +492,9 @@ def referral_list(tx, req, aid):
     return {
         "stats": tx.one("SELECT (SELECT count(*) FROM referrals) AS referrals, (SELECT count(*) FROM referrals WHERE blocked) AS blocked, "
                         "(SELECT count(*) FROM referral_rewards) AS rewards, (SELECT COALESCE(SUM(amount),0) FROM referral_rewards) AS paid"),
-        "items": tx.all("SELECT r.referee_id, a.email AS referrer, b.email AS referee, r.blocked, r.flag, w.amount, r.created_at FROM referrals r "
-                        "JOIN users a ON a.id=r.referrer_id JOIN users b ON b.id=r.referee_id LEFT JOIN referral_rewards w ON w.referee_id=r.referee_id "
+        "items": tx.all("SELECT r.referee_id, a.email AS referrer, b.email AS referee, b.name, r.tag, r.blocked, r.flag, "
+                        "(SELECT sum(amount) FROM referral_rewards w WHERE w.referee_id=r.referee_id) AS amount, r.created_at FROM referrals r "
+                        "JOIN users a ON a.id=r.referrer_id JOIN users b ON b.id=r.referee_id "
                         f"ORDER BY r.created_at DESC {_page(req)}")}
 
 
@@ -595,7 +597,9 @@ def _validate_setting(key, v):
         if not isinstance(v, list) or not 1 <= len(v) <= 12:
             raise ApiError(422, "invalid", "support_categories must be a list")
         return [text({"c": c}, "c", 1, 40) for c in v]
-    if key in ("maintenance_message", "privacy_policy", "terms", "about"):
+    if key == "referral_percent":
+        return str(dec(v, key, Decimal(0), Decimal(100)))
+    if key in ("maintenance_message", "privacy_policy", "terms", "about", "order_rules", "bot_welcome"):
         return text({key: v}, key, 0, 20000)
     if key == "cost_to_usd_rate" and v in ("", None):
         return ""
@@ -746,6 +750,53 @@ def logs(tx, req, aid):
     return {"items": tx.all(f"SELECT id, actor_kind, actor_id, action, target, detail, ip, created_at FROM audit_logs WHERE {where} ORDER BY id DESC {_page(req)}", *params)}
 
 
+# ---------- force join and platform logos ----------
+def join_list(tx, req, aid):
+    return {"items": tx.all("SELECT id, chat, title, url, active FROM force_join_chats ORDER BY id")}
+
+
+def join_add(req, aid):
+    chat, link = text(req.body, "chat", 2, 100), str(req.body.get("url") or "").strip()[:200]
+    title, url = gate.inspect(req.cfg, chat, link)
+    with db.transaction() as tx:
+        tx.all("INSERT INTO force_join_chats(chat,title,url) VALUES (%s,%s,%s) "
+               "ON CONFLICT (chat) DO UPDATE SET title=excluded.title, url=excluded.url, active=TRUE", chat, title, url)
+        _log(tx, req, aid, "force_join.add", chat)
+    gate.changed(req.cfg)
+    return {"ok": True, "title": title}
+
+
+def join_change(req, aid):
+    jid = _id(req)
+    with db.transaction() as tx:
+        if req.body.get("remove") is True:
+            tx.all("DELETE FROM force_join_chats WHERE id=%s", jid)
+        else:
+            tx.all("UPDATE force_join_chats SET active=%s WHERE id=%s", req.body.get("active") is True, jid)
+        _log(tx, req, aid, "force_join.change", jid, json.dumps(req.body)[:100])
+    gate.changed(req.cfg)
+    return {"ok": True}
+
+
+def logo_list(tx, req, aid):
+    have = {r["key"]: r["data"] for r in tx.all("SELECT key, data FROM platform_logos")}
+    return {"items": [{"key": k, "name": n, "logo": have.get(k)} for k, n, _ in catalog.PLATFORMS]}
+
+
+def logo_save(tx, req, aid):
+    key, data = str(req.body.get("key")), str(req.body.get("data") or "")
+    if key not in [k for k, _, _ in catalog.PLATFORMS]:
+        raise ApiError(422, "invalid", "Unknown platform")
+    if not data:
+        tx.all("DELETE FROM platform_logos WHERE key=%s", key)
+    elif len(data) > 30_000 or not re.fullmatch(r"data:image/(png|webp|jpeg);base64,[A-Za-z0-9+/=]+", data):
+        raise ApiError(422, "invalid", "Use a small PNG, WEBP or JPEG image")
+    else:
+        tx.all("INSERT INTO platform_logos(key,data) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET data=excluded.data", key, data)
+    _log(tx, req, aid, "platform.logo", key)
+    return logo_list(tx, req, aid)
+
+
 def G(path, perm, fn):
     return route(B + path, "GET", guarded(perm, fn))
 
@@ -781,4 +832,6 @@ ROUTES = [
     P("/payment/reset", "settings.manage", payment_reset), N("/payment/test", "settings.manage", payment_test),
     G("/admins", "admins.manage", admin_list), P("/admins", "admins.manage", admin_save),
     G("/logs", "logs.view", logs),
+    G("/force-join", "settings.manage", join_list), N("/force-join", "settings.manage", join_add), N("/force-join/{id}", "settings.manage", join_change),
+    G("/logos", "services.manage", logo_list), P("/logos", "services.manage", logo_save),
 ]
