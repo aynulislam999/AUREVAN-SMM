@@ -163,3 +163,23 @@ progress::-webkit-progress-bar{background:var(--soft)}progress::-webkit-progress
 .livedot{display:inline-flex;align-items:center;gap:8px;color:var(--text);font-weight:800}.livedot::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--good);animation:pulse 1.4s ease infinite}
 @keyframes pulse{50%{opacity:.25}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* pickers, one-line tabs, refresh, splash, motion */
+.chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}.chips::-webkit-scrollbar{display:none}
+.chips>*{flex:none}.profile .chips{justify-content:safe center}
+.selectfield{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:700;color:var(--muted)}
+button.selectbox{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:54px;text-align:left;background:var(--soft);color:var(--text);border:1px solid transparent;font-weight:700}
+button.selectbox::after{content:"";flex:none;width:8px;height:8px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg) translate(-2px,-2px)}
+.sheethead{display:flex;justify-content:space-between;align-items:center;gap:10px}.sheethead button{padding:8px 14px}
+.picklist{display:flex;flex-direction:column;gap:8px;max-height:50vh;overflow-y:auto}
+button.pick{flex:none;display:flex;flex-direction:column;gap:3px;text-align:left;background:var(--card);color:var(--text);border:1px solid var(--line);font-weight:700;font-size:14px}
+button.pick small{color:var(--muted);font-weight:600}button.pick.on{border-color:var(--primary);background:var(--tint)}
+@media (max-width:600px){dialog[open]{margin:auto 0 0;width:100%;max-width:100%;border-radius:22px 22px 0 0;animation:sheet .25s ease}}
+@keyframes sheet{from{transform:translateY(40px);opacity:0}}
+button.iconlink.spin svg{animation:spin .7s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+.avatar{overflow:hidden}.avatar img{width:100%;height:100%;object-fit:cover}
+.logo.big{width:180px}
+.splash .logo{width:128px;animation:splash-in .6s ease both,breathe 1.6s ease-in-out .6s infinite}
+@keyframes splash-in{from{opacity:0;transform:scale(.8)}}@keyframes breathe{50%{transform:scale(1.05)}}
+#view>.stack>*:nth-child(2){animation-delay:.05s}#view>.stack>*:nth-child(3){animation-delay:.1s}#view>.stack>*:nth-child(n+4){animation-delay:.14s}
+#tabs a svg{transition:transform .18s}#tabs a.on svg{transform:translateY(-2px)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}

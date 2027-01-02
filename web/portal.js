@@ -12,15 +12,15 @@ function table(columns, rows, emptyText) {
 
 function portal(d, reload) {
   if (d.status === 'none') {
-    const name = field('Business name', { maxlength: 80 }), site = field('Website or app (optional)', { maxlength: 200 });
-    const use = field('How will you use the API?', { type: 'textarea', maxlength: 1000 });
-    return [card(title('Resell with our API'), muted('Connect your own website or bot. Requests are reviewed by our team before keys can be created.'),
-      name.el, site.el, use.el, action('Request API access', async () => {
-        await post('/reseller/apply', { name: name.value, website: site.value, description: use.value }); await reload();
+    const name = field('Business name', { maxlength: 80 });
+    return [card(title('Resell with our API'), muted('Connect your own website or bot. Access is turned on right away.'),
+      name.el, action('Create API access', async () => {
+        await post('/reseller/apply', { name: name.value }); await reload();
       })), h('a', { class: 'button secondary', href: '#api-docs' }, 'Read the API documentation')];
   }
   if (d.status !== 'active') {
-    return [card(h('div', { class: 'line' }, title(d.name), badge(d.status)), muted(d.status === 'pending' ? 'Your request is waiting for review.' : 'API access is not active. Contact support.')),
+    return [card(h('div', { class: 'line' }, title(d.name), badge(d.status)),
+      d.status === 'pending' ? action('Activate API access', async () => { await post('/reseller/apply', {}); await reload(); }) : muted('API access is not active. Contact support.')),
       h('a', { class: 'button secondary', href: '#api-docs' }, 'API documentation')];
   }
   const password = field('Account password (needed for key and IP changes)', { type: 'password', autocomplete: 'current-password' });

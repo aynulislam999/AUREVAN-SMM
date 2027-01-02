@@ -237,6 +237,7 @@ const copyButton = (label, value) => h('button', { type: 'button', class: 'secon
 
 /* ---------- Icons and badges ---------- */
 const ICONS = {
+  refresh: 'M20 11a8 8 0 00-14-4L4 9M4 4v5h5M4 13a8 8 0 0014 4l2-2M20 20v-5h-5',
   search: 'M11 18a7 7 0 100-14 7 7 0 000 14zM20 20l-4-4',
   code: 'M8 9l-5 3 5 3M16 9l5 3-5 3M14 5l-4 14', shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z', panel: 'M4 5h16v14H4zM9 5v14', back: 'M15 5l-7 7 7 7',
   sun: 'M12 16a4 4 0 100-8 4 4 0 000 8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19',
@@ -386,56 +387,110 @@ function telegramPrompt() {
     })));
 }
 
+function serviceDetail(s, reload) {
+  return [
+    muted(s.category), h('h2', {}, s.name),
+    card(line('Price per 1000', usd(s.price_per_1000)), line('Minimum', s.min), line('Maximum', s.max), line('Refill', s.refill ? 'Eligible' : 'Not available'), line('Cancellation', s.cancel ? 'Eligible' : 'Not available')),
+    s.description && card(title('Description'), h('p', {}, s.description)),
+    s.delivery_info && card(title('Delivery'), h('p', {}, s.delivery_info)),
+    h('a', { class: 'button', href: '#new/' + s.id }, 'Order this service'),
+    action(s.favorite ? 'Remove from favorites' : 'Add to favorites', async () => { await post('/favorites/' + s.id, { on: !s.favorite }); await reload(); }, 'secondary'),
+  ];
+}
+
+/* ---------- Category and service pickers ---------- */
+const picked = { category: null, service: null }; // kept while moving between screens
+async function allServices(query) {
+  const all = [];
+  for (let n = 1; n <= 50; n++) {
+    const { items } = await api(`/services?limit=100&page=${n}${query}`);
+    all.push(...items);
+    if (items.length < 100) break;
+  }
+  return all;
+}
+/** A searchable pop-up list. `options` are {id, label, note, flags}. */
+function choose(heading, options, current, onPick, filters = []) {
+  let q = '', flag = '';
+  const rows = h('div', { class: 'picklist' });
+  const draw = () => {
+    const shown = options.filter(o => o.label.toLowerCase().includes(q) && (!flag || o.flags?.[flag]));
+    rows.replaceChildren(...(shown.length ? shown.map(o => h('button', { type: 'button', class: 'pick' + (o.id === current ? ' on' : ''), onclick: () => { closeDialog(); onPick(o.id); } },
+      h('span', {}, o.label), o.note && h('small', {}, o.note))) : [empty('Nothing matches.')]));
+  };
+  const search = h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search', oninput: e => { q = e.target.value.trim().toLowerCase(); draw(); } });
+  draw();
+  dialog(h('div', { class: 'sheethead' }, h('h3', {}, heading), h('button', { type: 'button', class: 'secondary', onclick: closeDialog }, 'Close')),
+    search, filters.length > 0 && chips([['', 'Any'], ...filters], '', v => { flag = v; draw(); }), rows);
+}
+/** Category box, then service box, then whatever `show(service, reload)` returns for the chosen one. */
+function picker(preset, show) {
+  if (preset) { picked.category = preset; picked.service = null; }
+  const box = h('div', { class: 'stack' }, skeleton());
+  let categories = [], services = [];
+  const select = (label, value, onclick, disabled) => h('div', { class: 'selectfield' }, h('span', {}, label),
+    h('button', { type: 'button', class: 'selectbox', disabled, onclick }, value));
+  const result = h('div', { class: 'stack' });
+  async function showService() {
+    if (!picked.service) return result.replaceChildren();
+    result.replaceChildren(skeleton());
+    try {
+      const s = await api('/services/' + picked.service);
+      result.replaceChildren(...[show(s, async () => { await loadServices(); })].flat(Infinity).filter(Boolean));
+    } catch (e) { result.replaceChildren(errorText(e.message)); }
+  }
+  function draw() {
+    const category = categories.find(c => String(c.id) === picked.category);
+    const service = services.find(s => String(s.id) === picked.service);
+    box.replaceChildren(
+      select('Category', picked.category === 'all' ? 'All categories' : category ? category.name : 'Select category', () =>
+        choose('Select category', [{ id: 'all', label: 'All categories' }, ...categories.map(c => ({ id: String(c.id), label: c.name }))], picked.category,
+          id => { picked.category = id; picked.service = null; loadServices(); })),
+      select(picked.category ? `Service · ${services.length} available` : 'Service', service ? service.name : picked.category ? 'Select service' : 'Select a category first', () =>
+        choose('Select service', services.map(s => ({ id: String(s.id), label: s.name, note: `${usd(s.price_per_1000)} per 1000 · ${s.min}–${s.max}`, flags: s })), picked.service,
+          id => { picked.service = id; draw(); }, [['favorite', 'Favorites'], ['refill', 'Refill'], ['cancel', 'Cancel']]), !picked.category),
+      result);
+    showService();
+  }
+  async function loadServices() {
+    try {
+      services = picked.category ? await allServices(picked.category === 'all' ? '' : '&category_id=' + picked.category) : [];
+      if (!services.some(s => String(s.id) === picked.service)) picked.service = null;
+      draw();
+    } catch (e) { box.replaceChildren(errorText(e.message), h('button', { class: 'secondary', onclick: start }, 'Retry')); }
+  }
+  async function start() {
+    try { categories = (await api('/categories')).items; } catch (e) { return box.replaceChildren(errorText(e.message), h('button', { class: 'secondary', onclick: start }, 'Retry')); }
+    await loadServices();
+  }
+  start();
+  return box;
+}
+
 const screens = {
   home: ['AUREVAN SMM', () => {
-    // Loaded once, so live dashboard updates do not make the tiles flash.
-    const tiles = load('/categories', c => h('div', { class: 'tiles' }, c.items.slice(0, 4).map((x, i) => h('a', { href: '#services/' + x.id }, h('span', {}, icon(['user', 'gift', 'star', 'grid'][i])), x.name))));
     return [
     tg && config.telegram_enabled && telegramPrompt(),
     watch('/dashboard', d => [
       h('div', { class: 'card hero' }, muted('Available balance'), figure(d.balance, cash, 'money'),
         h('div', { class: 'actions' }, h('a', { class: 'button', href: '#funds' }, 'Add funds'), h('a', { class: 'button secondary', href: '#new' }, 'New order'))),
-      h('a', { class: 'searchlink', href: '#services' }, icon('search'), 'Search services'),
-      tiles,
-      h('div', { class: 'sectionhead' }, h('h3', {}, 'Recent orders'), h('a', { href: '#orders' }, 'See all')),
-      d.recent_orders.length ? h('div', { class: 'stack' }, d.recent_orders.map(orderRow)) : empty('You have no orders yet.'),
       h('div', { class: 'stats' }, [['Total deposits', d.total_deposits, cash], ['Total spending', d.total_spending, cash], ['Today’s orders', d.today_orders], ['Total orders', d.total_orders],
         ['Pending', d.pending], ['Active', d.processing], ['Completed', d.completed]].map(([k, v, format]) => card(figure(v, format), muted(k)))),
-      h('div', { class: 'quick' }, [['support', 'Support', 'help'], ['transactions', 'History', 'swap'], ['referrals', 'Referrals', 'gift'], ['api', 'API', 'code'], ['notifications', `Alerts (${d.unread_notifications})`, 'bell']]
+      h('div', { class: 'quick' }, [['support', 'Support', 'help'], ['transactions', 'History', 'swap'], ['referrals', 'Referrals', 'gift'], ['api', 'API', 'code']]
         .map(([to, t, name]) => h('a', { href: '#' + to }, icon(name), t))),
-      d.announcements.map(a => card(muted(a.kind[0].toUpperCase() + a.kind.slice(1)), title(a.title), h('p', {}, a.body))),
       chart('Spending, last 14 days (USD)', d.daily_spending.map(x => [x.day, Number(x.amount)])),
-      h('h3', { class: 'section' }, 'Recent transactions'), d.recent_transactions.length
-        ? card(d.recent_transactions.map(t => line(t.description, usd(t.amount)))) : empty('No transactions yet.'),
       h('h3', { class: 'section' }, 'Popular services'), d.popular_services.length ? d.popular_services.map(serviceRow) : empty('Services will appear here soon.'),
     ]),
   ];
   }],
 
-  services: ['Services', id => {
-    let q = '', category = id || '', filter = '', timer;
-    const list = paged(() => `/services?q=${encodeURIComponent(q)}${category && '&category_id=' + category}${filter && `&${filter}=true`}`, 'No services match your search.', serviceRow);
-    const search = field('Search services', { type: 'search', oninput: () => { clearTimeout(timer); timer = setTimeout(() => { q = search.value; list.reload(); }, 350); } });
-    return [search.el,
-      load('/categories', d => chips([['', 'All'], ...d.items.map(c => [String(c.id), c.name])], category, v => { category = v; list.reload(); })),
-      chips([['', 'Any'], ['favorites', 'Favorites'], ['refill', 'Refill'], ['cancel', 'Cancel']], '', v => { filter = v; list.reload(); }), list.el];
-  }],
+  services: ['Services', id => picker(id, (s, reload) => serviceDetail(s, reload))],
 
-  service: ['Service', id => load('/services/' + id, (s, reload) => [
-    muted(s.category), h('h2', {}, s.name),
-    action(s.favorite ? 'Remove from favorites' : 'Add to favorites', async () => { await post('/favorites/' + id, { on: !s.favorite }); await reload(); }, 'secondary'),
-    card(line('Price per 1000', usd(s.price_per_1000)), line('Minimum', s.min), line('Maximum', s.max), line('Refill', s.refill ? 'Eligible' : 'Not available'), line('Cancellation', s.cancel ? 'Eligible' : 'Not available')),
-    s.description && card(title('Description'), h('p', {}, s.description)),
-    s.delivery_info && card(title('Delivery'), h('p', {}, s.delivery_info)),
-    h('a', { class: 'button', href: '#new/' + id }, 'Order this service'),
-  ])],
+  service: ['Service', id => load('/services/' + id, serviceDetail)],
 
   new: ['New order', id => {
     if (id) return load('/services/' + id, orderForm);
-    let q = '', timer;
-    const list = paged(() => '/services?q=' + encodeURIComponent(q), 'No services are available yet.', s => linkCard('#new/' + s.id, muted(s.category), title(s.name), muted(`${usd(s.price_per_1000)} per 1000`)));
-    const search = field('Search', { type: 'search', oninput: () => { clearTimeout(timer); timer = setTimeout(() => { q = search.value; list.reload(); }, 350); } });
-    return [title('Choose a service'), search.el, list.el];
+    return picker('', s => orderForm(s));
   }],
 
   orders: ['My orders', () => {
@@ -443,8 +498,7 @@ const screens = {
     const list = paged(() => `/orders?q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}`, 'No orders found.', orderRow);
     const search = field('Search by ID, service or link', { type: 'search', oninput: () => { clearTimeout(timer); timer = setTimeout(() => { q = search.value; list.reload(); }, 350); } });
     live(list.el, list.refresh);
-    return [search.el, chips([['', 'All'], ...['Pending', 'Processing', 'In Progress', 'Completed', 'Partial', 'Canceled', 'Failed'].map(s => [s, s])], '', v => { status = v; list.reload(); }),
-      h('button', { class: 'secondary', onclick: () => list.reload() }, 'Refresh'), list.el];
+    return [search.el, chips([['', 'All'], ...['Pending', 'Processing', 'In Progress', 'Completed', 'Partial', 'Canceled', 'Failed'].map(s => [s, s])], '', v => { status = v; list.reload(); }), list.el];
   }],
 
   order: ['Order', id => watch('/orders/' + id, (o, reload) => {
@@ -459,7 +513,7 @@ const screens = {
       card(title(o.service_name), muted(o.target), line('Order ID', '#' + id), line('Status', o.status), line('Quantity', o.quantity), line('Amount', usd(o.charge)),
         Number(o.refunded) > 0 && line('Refunded', usd(o.refunded)), o.start_count !== null && o.start_count !== '' && line('Start count', o.start_count),
         o.remains !== null && o.remains !== '' && line('Remaining', o.remains), line('Created', date(o.created_at)), o.cancel_status && line('Cancellation request', o.cancel_status)),
-      act('Refresh status', 'refresh'), o.can_refill && act('Request refill', 'refill'), o.can_cancel && act('Request cancellation', 'cancel'),
+      o.can_refill && act('Request refill', 'refill'), o.can_cancel && act('Request cancellation', 'cancel'),
       o.refills?.length > 0 && card(title('Refill requests'), o.refills.map(r => line(date(r.created_at), r.status))),
       card(title('Timeline'), o.history.map(x => line(date(x.created_at), x.status))),
     ];
@@ -703,6 +757,7 @@ function render() {
   $('#tabs').hidden = false;
   $('#tabs').classList.toggle('sub', !isTab);
   if (tg) { if (isTab) tg.BackButton.hide(); else tg.BackButton.show(); }
+  $('#refresh').hidden = ['new', 'services', 'security', 'settings', 'help', 'page', 'api-docs'].includes(key) || (key === 'support') || (key === 'ticket');
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.hash === '#' + key));
   view.replaceChildren(h('div', { class: 'stack' }, build(id)));
   window.scrollTo(0, 0);
@@ -718,6 +773,14 @@ async function loadConfig() {
 }
 
 async function boot() {
+  // One small refresh button for every data screen. On an order it also asks the server to check the status now.
+  $('#refresh').addEventListener('click', async e => {
+    const button = e.currentTarget, [name, id] = location.hash.slice(1).split('/');
+    button.classList.add('spin'); button.disabled = true;
+    if (name === 'order' && id) await post(`/orders/${id}/refresh`).catch(() => {});
+    render();
+    setTimeout(() => { button.classList.remove('spin'); button.disabled = false; }, 700);
+  });
   $('#theme-toggle').addEventListener('click', () => { store.set('theme', document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'); applyTheme(); });
   const collapse = on => document.body.classList.toggle('collapsed', on);
   collapse(store.get('collapsed') === '1');
@@ -729,7 +792,7 @@ async function boot() {
   if (tg) { tg.ready(); tg.expand(); tg.BackButton.onClick(() => history.back()); }
   $('#back').addEventListener('click', () => history.back());
   $('#dialog').addEventListener('cancel', e => { e.preventDefault(); if (!$('#dialog button:disabled')) closeDialog(); });
-  await Promise.all([loadConfig(), new Promise(r => setTimeout(r, 600))]);
+  await Promise.all([loadConfig(), new Promise(r => setTimeout(r, 900))]);
   if (tg && config.telegram_enabled && !store.get('refresh') && !store.get('signedOut')) {
     try { setSession(await post('/auth/telegram', { init_data: tg.initData })); store.set('onboarded', '1'); } catch (e) {
       if (e.code === 'not_linked') { telegramState = 'new'; authNote = 'New here? Create an account with one tap. Already registered? Sign in, then link Telegram.'; }

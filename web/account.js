@@ -1,4 +1,19 @@
 /* Profile, account security and sign-in history. Uses the helpers in app.js. */
+
+let photo = null; // { user, url } for this session
+/** The initial, replaced by the Telegram photo when the account is linked and has one. */
+function avatar(p) {
+  const el = h('div', { class: 'avatar', 'aria-hidden': 'true' }, (p.name || p.email || 'A').trim().charAt(0).toUpperCase());
+  if (!p.telegram_linked) return el;
+  const show = url => el.replaceChildren(h('img', { src: url, alt: '' }));
+  if (photo?.user === p.referral_code) { show(photo.url); return el; }
+  request('/profile/photo', { token: store.get('access') }).then(async res => {
+    if (!res.ok) return;
+    photo = { user: p.referral_code, url: URL.createObjectURL(await res.blob()) };
+    show(photo.url);
+  }).catch(() => {});
+  return el;
+}
 const yesNo = on => h('span', { class: 'badge ' + (on ? 'good' : 'warn') }, on ? '2-step on' : '2-step off');
 
 function showRecovery(codes, done) {
@@ -43,7 +58,7 @@ Object.assign(screens, {
     const current = field('Current password', { type: 'password', autocomplete: 'current-password' }), next = field('New password', { type: 'password', autocomplete: 'new-password' });
     const done = h('p', { class: 'note', hidden: true }, 'Password changed.');
     return [
-      h('div', { class: 'card hero profile' }, h('div', { class: 'avatar', 'aria-hidden': 'true' }, (p.name || p.email || 'A').trim().charAt(0).toUpperCase()),
+      h('div', { class: 'card hero profile' }, avatar(p),
         h('h2', {}, p.name || 'Your account'), muted(p.email || 'Signed in with Telegram'),
         h('div', { class: 'chips' }, yesNo(p.totp_enabled), p.telegram_linked ? h('span', { class: 'badge' }, 'Telegram linked') : null),
         muted('Member since ' + date(p.created_at))),
