@@ -172,6 +172,7 @@ function paymentCard(p, card) {
 const ROLES = { super_admin: 'Super Admin', order_manager: 'Manager', finance_manager: 'Finance Admin', support_manager: 'Support Agent' };
 
 const ICONS = {
+  menu: 'M4 7h16M4 12h16M4 17h16', chevron: 'M14 6l-6 6 6 6',
   dashboard: 'M4 13h6V4H4zM14 20h6V4h-6zM4 20h6v-3H4z', customers: 'M9 11a4 4 0 100-8 4 4 0 000 8zM2 21a7 7 0 0114 0M17 4a3.500 3.500 0 010 7M18 14a6 6 0 014 7',
   orders: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', services: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
   deposits: 'M12 3v12M7 10l5 5 5-5M4 20h16', promos: 'M3 11V4h7l11 11-7 7zM7.500 8h.01', referrals: 'M12 7v14M4 11h16v10H4zM3 7h18v4H3zM12 7S8 1 7 4s5 3 5 3zm0 0s4-6 5-3-5 3-5 3z',
@@ -687,9 +688,16 @@ try { collapse(localStorage.getItem('admin-collapsed') === '1'); } catch { /* un
 $('#collapse').addEventListener('click', () => { const on = !document.body.classList.contains('collapsed'); collapse(on); try { localStorage.setItem('admin-collapsed', on ? '1' : ''); } catch { /* unavailable */ } });
 addEventListener('keydown', e => { if (e.key === 'Escape') $('#side').classList.remove('open'); });
 addEventListener('hashchange', () => { if (me && access) render(); });
+$('#menu').append(icon('menu'));
+$('#collapse').append(icon('chevron'));
+// A tap outside the open mobile drawer only closes it.
+addEventListener('click', e => {
+  const side = $('#side');
+  if (side.classList.contains('open') && !side.contains(e.target) && !$('#menu').contains(e.target)) { e.preventDefault(); e.stopPropagation(); side.classList.remove('open'); }
+}, true);
 
-let theme = 'dark';
-try { theme = localStorage.getItem('theme') || 'dark'; } catch { /* unavailable */ }
+let theme = 'light';
+try { theme = localStorage.getItem('theme') || 'light'; } catch { /* unavailable */ }
 document.documentElement.dataset.theme = $('#theme').value = theme;
 $('#theme').addEventListener('change', e => { document.documentElement.dataset.theme = e.target.value; try { localStorage.setItem('theme', e.target.value); } catch { /* unavailable */ } });
 
