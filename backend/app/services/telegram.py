@@ -53,6 +53,23 @@ def verify_init_data(cfg, init_data):
     return user
 
 
+def profile_photo(cfg, telegram_id):
+    """The linked account's current Telegram photo as bytes, or None. The bot token stays here."""
+    base = f"https://api.telegram.org/bot{cfg.telegram_token}"
+    try:
+        with httpx2.Client(timeout=10, transport=transport) as client:
+            photos = client.post(f"{base}/getUserProfilePhotos", json={"user_id": telegram_id, "limit": 1}).json()["result"]["photos"]
+            if not photos:
+                return None
+            file_id = photos[0][0]["file_id"]  # the smallest size is enough for an avatar
+            path = client.post(f"{base}/getFile", json={"file_id": file_id}).json()["result"]["file_path"]
+            r = client.get(f"https://api.telegram.org/file/bot{cfg.telegram_token}/{path}")
+        return r.content if r.status_code == 200 and len(r.content) <= 1_000_000 else None
+    except Exception as exc:
+        log.warning("telegram profile photo failed: %s", type(exc).__name__)  # never log the URL: it holds the token
+        return None
+
+
 def call(cfg, method, **payload):
     """Returns 'ok', 'gone' (the chat can no longer be written to) or 'retry'."""
     try:
