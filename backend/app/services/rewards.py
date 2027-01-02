@@ -2,8 +2,8 @@
 from datetime import timedelta
 from decimal import ROUND_DOWN, Decimal
 
-from ..core import ApiError, money, notify, now, setting
-from . import wallet
+from ..core import ApiError, money, now, setting
+from . import referrals, wallet
 
 
 def promo_discount(tx, user_id, code, subtotal, lock=False):
@@ -28,30 +28,8 @@ def promo_discount(tx, user_id, code, subtotal, lock=False):
 
 def on_order_completed(tx, order):
     """Called once per order when it first becomes Completed. Both rewards are idempotent."""
-    _referral(tx, order)
+    referrals.on_spend(tx, order["user_id"], order["charge"] - order["refunded"], f"order:{order['id']}")
     _earn(tx, order)
-
-
-def _referral(tx, order):
-    if not setting(tx, "referral_enabled"):
-        return
-    r = tx.one("SELECT * FROM referrals WHERE referee_id=%s AND NOT blocked", order["user_id"])
-    if not r or order["charge"] - order["refunded"] < Decimal(setting(tx, "referral_min_order")):
-        return
-    amount = money(Decimal(setting(tx, "referral_reward")))
-    if amount <= 0:
-        return
-    # Lock the referrer's wallet first so the cap cannot be raced.
-    tx.one("SELECT 1 AS x FROM wallets WHERE user_id=%s FOR UPDATE", r["referrer_id"])
-    if tx.val("SELECT count(*) FROM referral_rewards WHERE referrer_id=%s", r["referrer_id"]) >= int(setting(tx, "referral_max_rewards")):
-        return
-    if tx.val("SELECT status FROM users WHERE id=%s", r["referrer_id"]) != "active":
-        return
-    added = tx.one("INSERT INTO referral_rewards(referee_id,referrer_id,amount) VALUES (%s,%s,%s) "
-                   "ON CONFLICT (referee_id) DO NOTHING RETURNING id", r["referee_id"], r["referrer_id"], amount)
-    if added:
-        wallet.post(tx, r["referrer_id"], amount, "referral_reward", f"referral:{r['referee_id']}", "Referral reward")
-        notify(tx, r["referrer_id"], "referral", "Referral reward", f"You earned ${amount:.2f}.")
 
 
 def _earn(tx, order):

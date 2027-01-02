@@ -52,13 +52,48 @@ def public_view(s, default_markup, price=None):
             "refill": s["refill"], "cancel": s["cancel"], "fields": order_fields(s), "drip_feed": s["drip_feed"]}
 
 
+# Order matters: the first match wins. The category is checked before the service name.
+PLATFORMS = [
+    ("telegram", "Telegram", r"telegram|\mtg\M"), ("facebook", "Facebook", r"facebook|\mfb\M"), ("instagram", "Instagram", r"instagram|\mig\M|insta"),
+    ("youtube", "YouTube", r"youtube|\myt\M"), ("tiktok", "TikTok", r"tik ?tok"), ("twitter", "Twitter / X", r"twitter|\mtweet|\mx\M"),
+    ("whatsapp", "WhatsApp", r"whats ?app"), ("spotify", "Spotify", r"spotify"), ("linkedin", "LinkedIn", r"linked ?in"),
+    ("snapchat", "Snapchat", r"snapchat"), ("threads", "Threads", r"threads"), ("discord", "Discord", r"discord"),
+    ("twitch", "Twitch", r"twitch"), ("website", "Website", r"website|traffic|\mseo\M"), ("other", "Other", None),
+]
+
+
+def _platform_case(column, otherwise):
+    return "CASE " + " ".join(f"WHEN lower({column}) ~ '{rx}' THEN '{key}'" for key, _, rx in PLATFORMS if rx) + f" ELSE {otherwise} END"
+
+
+PLATFORM_SQL = "(" + _platform_case("c.name", _platform_case("s.display_name", "'other'")) + ")"
+
+
 def scrub(name, url):
     """Remove links and the integration host's own name from imported labels."""
     name = re.sub(r"(https?://|www\.)\S+|\b\S+\.(com|net|org|io|co)\b", "", str(name), flags=re.I)
     for part in (urlsplit(url).hostname or "").split("."):
         if len(part) > 3:
             name = re.sub(re.escape(part), "", name, flags=re.I)
-    return re.sub(r"\s{2,}", " ", name).strip(" -|:[]()")[:200]
+    name = re.sub(r"\[\s*\]|\(\s*\)", "", name)  # brackets left empty by the removals above
+    return re.sub(r"\s{2,}", " ", name).strip(" -|:")[:200]
+
+
+def _repair(tx, service_id, raw_name, raw_category, url):
+    """Earlier imports cut the brackets off the ends of labels. Restore only labels nobody has edited."""
+    for raw, current, apply in (
+        (raw_name, "SELECT display_name FROM services WHERE id=%s", "name"),
+        (raw_category, "SELECT c.name FROM services s JOIN categories c ON c.id=s.category_id WHERE s.id=%s", "category")):
+        fixed = scrub(raw, url)
+        cut = fixed.strip(" -|:[]()")
+        if not fixed or fixed == cut or tx.val(current, service_id) != cut:
+            continue
+        if apply == "name":
+            tx.all("UPDATE services SET display_name=%s WHERE id=%s", fixed, service_id)
+        else:
+            tx.all("INSERT INTO categories(name,sort,active) SELECT %s, sort, active FROM categories WHERE name=%s "
+                   "ON CONFLICT (name) DO NOTHING", fixed, cut)
+            tx.all("UPDATE services SET category_id=(SELECT id FROM categories WHERE name=%s) WHERE id=%s", fixed, service_id)
 
 
 AUTO_SYNC_HOURS = 6
@@ -112,6 +147,7 @@ def sync(cfg):
                        "service_type=%s, provider_name=%s, provider_category=%s, available=TRUE, updated_at=now() WHERE id=%s",
                        cost, max(low, 1), high, bool(item.get("refill")), bool(item.get("cancel")), kind,
                        scrub(item.get("name", ""), url), scrub(item.get("category", ""), url), existing["id"])
+                _repair(tx, existing["id"], item.get("name", ""), item.get("category", ""), url)
                 continue
             category = scrub(item.get("category", ""), url) or "General"
             tx.all("INSERT INTO categories(name) VALUES (%s) ON CONFLICT (name) DO NOTHING", category)
