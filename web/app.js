@@ -222,6 +222,8 @@ function applyTheme() {
 
 /* ---------- Auth ---------- */
 let authMode = 'login', authNote = '', authEmail = '';
+// Set when the Mini App could not sign in by itself: 'new' (no account yet) or 'otp'.
+let telegramState = '';
 const refCode = (new URLSearchParams(location.search).get('ref') || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 20);
 if (refCode) authMode = 'register';
 
@@ -248,11 +250,16 @@ function authScreen() {
   const heading = { login: 'Sign in', register: 'Create your account', forgot: 'Forgot password', reset: 'Set a new password', verify: 'Verify your email' }[authMode];
   const submitLabel = { login: 'Sign in', register: 'Create account', forgot: 'Send code', reset: 'Save password', verify: 'Verify' }[authMode];
 
+  const otp = field('Authenticator or recovery code', { inputmode: 'text', autocomplete: 'one-time-code', maxlength: 20 });
+  otp.el.hidden = telegramState !== 'otp';
+  const askOtp = e => { if (e.code !== 'otp_required') throw e; otp.el.hidden = false; otp.input.focus(); };
+
   async function submit() {
     authEmail = email.value;
     const mail = email.value;
     if (authMode === 'login') {
-      try { await signedIn(await post('/auth/login', { email: mail, password: password.input.value })); } catch (e) {
+      try { await signedIn(await post('/auth/login', { email: mail, password: password.input.value, otp: otp.value })); } catch (e) {
+        if (e.code === 'otp_required') return askOtp(e);
         if (e.code !== 'unverified') throw e;
         await post('/auth/resend-verification', { email: mail });
         switchAuth('verify', 'We sent a verification code to your email.');
@@ -271,6 +278,9 @@ function authScreen() {
   }
 
   const button = action(submitLabel, submit);
+  const telegramButton = tg && telegramState && (telegramState === 'new'
+    ? action('Create my account with Telegram', async () => { await signedIn(await post('/auth/telegram/register', { init_data: tg.initData, referral_code: referral.value || refCode })); }, 'secondary')
+    : action('Sign in with Telegram', async () => { await signedIn(await post('/auth/telegram', { init_data: tg.initData, otp: otp.value })); }, 'secondary'));
   const form = h('form', { class: 'auth', onsubmit: e => { e.preventDefault(); button.querySelector('button').click(); } },
     h('img', { src: 'aurevan-logo.png', alt: 'AUREVAN SMM', class: 'logo mid' }),
     h('h2', {}, heading),
@@ -279,9 +289,11 @@ function authScreen() {
     email.el,
     ['reset', 'verify'].includes(authMode) && code.el,
     ['login', 'register', 'reset'].includes(authMode) && password.el,
+    authMode === 'login' && otp.el,
     authMode === 'register' && referral.el,
     button,
     h('input', { type: 'submit', hidden: true }),
+    ['login', 'register'].includes(authMode) && telegramButton,
     authMode === 'login'
       ? [h('button', { type: 'button', class: 'secondary', onclick: () => switchAuth('forgot') }, 'Forgot password?'),
          h('button', { type: 'button', class: 'secondary', onclick: () => switchAuth('register') }, 'Create an account')]
@@ -348,11 +360,12 @@ const screens = {
     const search = field('Search services', { type: 'search', oninput: () => { clearTimeout(timer); timer = setTimeout(() => { q = search.value; list.reload(); }, 350); } });
     return [search.el,
       load('/categories', d => chips([['', 'All'], ...d.items.map(c => [String(c.id), c.name])], category, v => { category = v; list.reload(); })),
-      chips([['', 'Any'], ['refill', 'Refill'], ['cancel', 'Cancel']], '', v => { filter = v; list.reload(); }), list.el];
+      chips([['', 'Any'], ['favorites', '★ Favorites'], ['refill', 'Refill'], ['cancel', 'Cancel']], '', v => { filter = v; list.reload(); }), list.el];
   }],
 
-  service: ['Service', id => load('/services/' + id, s => [
+  service: ['Service', id => load('/services/' + id, (s, reload) => [
     muted(s.category), h('h2', {}, s.name),
+    action(s.favorite ? '★ Remove from favorites' : '☆ Add to favorites', async () => { await post('/favorites/' + id, { on: !s.favorite }); await reload(); }, 'secondary'),
     card(line('Price per 1000', usd(s.price_per_1000)), line('Minimum', s.min), line('Maximum', s.max), line('Refill', s.refill ? 'Eligible' : 'Not available'), line('Cancellation', s.cancel ? 'Eligible' : 'Not available')),
     s.description && card(title('Description'), h('p', {}, s.description)),
     s.delivery_info && card(title('Delivery'), h('p', {}, s.delivery_info)),
@@ -439,21 +452,6 @@ const screens = {
           await reload();
         }, 'secondary')),
         reply.el, action('Send reply', async () => { await post(`/tickets/${id}/reply`, { message: reply.value }); await reload(); })]];
-  })],
-
-  profile: ['Profile', () => load('/profile', (p, reload) => {
-    const name = field('Name', { value: p.name, maxlength: 80 });
-    const current = field('Current password', { type: 'password', autocomplete: 'current-password' }), next = field('New password', { type: 'password', autocomplete: 'new-password' });
-    const done = h('p', { class: 'note', hidden: true }, 'Password changed.');
-    return [card(line('Email', p.email), line('Referral code', p.referral_code), name.el, action('Save name', async () => { await post('/profile', { name: name.value }); await reload(); })),
-      menu([['funds', 'Add funds', 'wallet'], ['transactions', 'Transactions', 'swap'], ['support', 'Support', 'help'], ['referrals', 'Referrals', 'gift'],
-        ['rewards', 'Rewards', 'star'], ['notifications', 'Notifications', 'bell'], ['api', 'Reseller API', 'code'], ['sessions', 'Active sessions', 'shield'],
-        ['help', 'Help center', 'help'], ['settings', 'Settings', 'cog']]),
-      card(title('Change password'), current.el, next.el, action('Change password', async () => {
-        await post('/profile/password', { current_password: current.input.value, new_password: next.input.value });
-        current.value = ''; next.value = ''; done.hidden = false;
-      }), done),
-      action('Sign out', signOut, 'secondary')];
   })],
 
   settings: ['Settings', () => [
@@ -669,7 +667,8 @@ async function boot() {
   await Promise.all([loadConfig(), new Promise(r => setTimeout(r, 600))]);
   if (tg && config.telegram_enabled && !store.get('refresh') && !store.get('signedOut')) {
     try { setSession(await post('/auth/telegram', { init_data: tg.initData })); store.set('onboarded', '1'); } catch (e) {
-      if (e.code === 'not_linked') authNote = e.message;
+      if (e.code === 'not_linked') { telegramState = 'new'; authNote = 'New here? Create an account with one tap. Already registered? Sign in, then link Telegram.'; }
+      else if (e.code === 'otp_required') { telegramState = 'otp'; authNote = e.message; }
       else authNote = 'Telegram sign-in did not work: ' + e.message;
     }
   }

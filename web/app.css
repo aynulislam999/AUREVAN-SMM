@@ -99,3 +99,5 @@ details summary{cursor:pointer;display:flex;justify-content:space-between;gap:10
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .stats b{display:block;white-space:nowrap;font-size:17px}.stats{grid-template-columns:repeat(auto-fit,minmax(124px,1fr))}
+.profile{align-items:center;text-align:center;overflow:hidden}.profile .chips{justify-content:center}
+.avatar{width:72px;height:72px;border-radius:50%;display:grid;place-items:center;font-size:30px;font-weight:750;color:var(--on);background:linear-gradient(135deg,var(--primary),var(--teal));box-shadow:0 0 0 4px rgba(32,200,232,.18)}

@@ -109,6 +109,6 @@ Object.assign(screens, {
       ['Where is my order?', 'Open Orders for the current status. Refill and cancel appear when the service supports them.'],
       ['How do refunds work?', 'Canceled, failed and partly delivered orders are refunded to your wallet for the undelivered part.']]
       .map(([q, a]) => h('details', { class: 'card' }, h('summary', {}, h('b', {}, q)), h('p', {}, a))),
-    menu([['support', 'Contact support', 'help'], ['page/about', 'About', 'star'], ['page/terms', 'Terms and conditions', 'list'], ['page/privacy', 'Privacy policy', 'shield']]),
+    menu([['support', 'Contact support', 'help'], ['page/about', 'About', 'star'], ['page/terms', 'Terms and conditions', 'list'], ['page/privacy_policy', 'Privacy policy', 'shield']]),
   ]],
 });
