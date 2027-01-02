@@ -8,17 +8,17 @@ GitHub, compare before replacing.
 
 ## 2. Copy the files (extract the ZIP outside your repository first)
     cd YOUR-REPO
-    git checkout -b platform-redesign
+    git checkout -b roadmap-update
     cp -R /path/to/extracted/. .
     git status
-    git add -A && git commit -m "Platform redesign and pricing management"
-    git push -u origin platform-redesign
+    git add -A && git commit -m "Security, accounts and roadmap fixes"
+    git push -u origin roadmap-update
 Open a pull request, wait for CI, merge. In the browser: **Add file > Upload files** and drag the extracted
 folders into the repository root, keeping the paths.
 
 ## 3. Database migration
-Nothing to run by hand: migrations 004 and 005 run when the app starts (see `docs/DATABASE.md`). Confirm under
-**Admin > System Health** that the last migration is `005_pricing_portal.sql`.
+Nothing to run by hand: migrations 004, 005 and 006 run when the app starts (see `docs/DATABASE.md`). Confirm under
+**Admin > System Health** that the last migration is `006_security_accounts.sql`.
 
 ## 4. Railway environment variables
 No new or renamed variables. Keep what you have (`docs/ENVIRONMENT.md`). Provider credentials stay in Railway only.
@@ -30,4 +30,8 @@ No new or renamed variables. Keep what you have (`docs/ENVIRONMENT.md`). Provide
 4. **Payments / Settings**: Test RPC connection; make one small real deposit.
 5. Place one small real order.
 
-To undo: revert the merge. The database changes only add things.
+6. **Admin > My account**: turn on two-step sign-in and keep the recovery codes.
+7. Do not change `JWT_SECRET` or `SETTINGS_ENCRYPTION_KEY` afterwards: authenticator secrets are encrypted with it.
+
+To undo: revert the merge. The database changes are almost all additions. Before running old code, set any banned
+customer to `suspended`, because the old code does not offer that state.
