@@ -275,7 +275,9 @@ def profile(tx, req, uid):
         u["email"] = ""
     base = req.cfg.public_url
     u["referral_link"] = f"{base}/r/{u['referral_code']}" if base else ""
-    u["telegram_linked"] = tx.val("SELECT count(*) FROM telegram_links WHERE user_id=%s", uid) > 0
+    tg = tx.one("SELECT telegram_id, username FROM telegram_links WHERE user_id=%s", uid)
+    u["telegram_linked"] = bool(tg)
+    u["telegram"] = {"id": str(tg["telegram_id"]), "username": tg["username"]} if tg else None
     return u
 
 

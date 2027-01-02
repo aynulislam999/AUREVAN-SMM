@@ -32,12 +32,14 @@ def login(req):
         twofa.require(tx, req.cfg, "user", u, req.body.get("otp"), req.ip)
         twofa.record(tx, "user", u["id"], True, "telegram", req)
         telegram.remember_chat(tx, u["id"], tg["id"])
+        tx.all("UPDATE telegram_links SET username=%s WHERE telegram_id=%s", str(tg.get("username") or "")[:64], tg["id"])
         return new_session(tx, req.cfg, "user", u["id"], req.ip, SESSION_DAYS)
 
 
 def register(req):
     """One tap in the Mini App creates an account from Telegram's signed identity."""
-    rate_limit(f"tg-register:{req.ip}", 10, 3600)
+    # Mobile carriers put many people behind one address; each signup still needs Telegram's signature.
+    rate_limit(f"tg-register:{req.ip}", 60, 3600)
     tg = telegram.verify_init_data(req.cfg, req.body.get("init_data"))
     ref = str(req.body.get("referral_code") or "").strip().upper()[:20]
     email = f"tg{tg['id']}@telegram.invalid"
@@ -54,7 +56,14 @@ def register(req):
                       "VALUES (%s,%s,%s,%s,TRUE,FALSE) ON CONFLICT (email) DO NOTHING RETURNING id",
                       email, name, hash_password(secrets.token_urlsafe(32)), code)
         if not user:
-            raise ApiError(409, "exists", "This Telegram account was used before. Contact support to restore it.")
+            # An empty Telegram-made account left behind after its link moved to an email account: reuse it.
+            old = tx.one("SELECT id FROM users WHERE email=%s AND status='active' AND NOT password_set", email)
+            if not old:
+                raise ApiError(409, "exists", "This Telegram account was used before. Contact support to restore it.")
+            tx.all("INSERT INTO telegram_links(telegram_id,user_id,username) VALUES (%s,%s,%s)", tg["id"], old["id"], str(tg.get("username") or "")[:64])
+            telegram.remember_chat(tx, old["id"], tg["id"])
+            twofa.record(tx, "user", old["id"], True, "telegram", req)
+            return new_session(tx, req.cfg, "user", old["id"], req.ip, SESSION_DAYS)
         uid = user["id"]
         tx.all("INSERT INTO wallets(user_id) VALUES (%s)", uid)
         tx.all("INSERT INTO loyalty_accounts(user_id) VALUES (%s)", uid)
@@ -67,12 +76,25 @@ def register(req):
         return new_session(tx, req.cfg, "user", uid, req.ip, SESSION_DAYS)
 
 
+def unused_telegram_account(tx, uid):
+    """Made automatically by opening the bot and never used, so its link may move to the customer's real account."""
+    return bool(tx.val("SELECT NOT password_set"
+                       " AND NOT EXISTS (SELECT 1 FROM orders WHERE user_id=u.id)"
+                       " AND NOT EXISTS (SELECT 1 FROM wallet_transactions WHERE user_id=u.id)"
+                       " AND NOT EXISTS (SELECT 1 FROM deposits WHERE user_id=u.id)"
+                       " AND NOT EXISTS (SELECT 1 FROM support_tickets WHERE user_id=u.id)"
+                       " AND NOT EXISTS (SELECT 1 FROM resellers WHERE user_id=u.id)"
+                       " FROM users u WHERE u.id=%s", uid))
+
+
 def link(tx, req, uid):
     """Needs both proofs at once: a signed-in session and Telegram's signature."""
     tg = telegram.verify_init_data(req.cfg, req.body.get("init_data"))
     owner = tx.val("SELECT user_id FROM telegram_links WHERE telegram_id=%s FOR UPDATE", tg["id"])
     if owner is not None and owner != uid:
-        raise ApiError(409, "already_linked", "This Telegram account is linked to another AUREVAN account")
+        if not unused_telegram_account(tx, owner):
+            raise ApiError(409, "already_linked", "This Telegram account is linked to another AUREVAN account")
+        telegram.unlink(tx, owner)
     telegram.unlink(tx, uid)
     tx.all("INSERT INTO telegram_links(telegram_id,user_id,username) VALUES (%s,%s,%s)", tg["id"], uid, str(tg.get("username") or "")[:64])
     telegram.remember_chat(tx, uid, tg["id"])
