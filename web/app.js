@@ -195,7 +195,7 @@ const copyButton = (label, value) => h('button', { type: 'button', class: 'secon
 
 /* ---------- Icons and badges ---------- */
 const ICONS = {
-  code: 'M8 9l-5 3 5 3M16 9l5 3-5 3M14 5l-4 14', shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z', panel: 'M4 5h16v14H4zM9 5v14',
+  code: 'M8 9l-5 3 5 3M16 9l5 3-5 3M14 5l-4 14', shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z', panel: 'M4 5h16v14H4zM9 5v14', back: 'M15 5l-7 7 7 7',
   sun: 'M12 16a4 4 0 100-8 4 4 0 000 8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19',
   home: 'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10', grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z', plus: 'M12 5v14M5 12h14',
   list: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', wallet: 'M3 7h15a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2h11M16 13.5h.01',
@@ -215,9 +215,10 @@ const menu = items => h('div', { class: 'menu' }, items.map(([to, label, name]) 
 
 /* ---------- Theme ---------- */
 function applyTheme() {
-  const mode = store.get('theme') || 'dark';
+  const mode = store.get('theme') || 'light';
   const system = tg ? tg.colorScheme : (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
   document.documentElement.dataset.theme = mode === 'system' ? system : mode;
+  document.querySelector('meta[name=theme-color]').content = document.documentElement.dataset.theme === 'dark' ? '#151c27' : '#ffffff';
 }
 
 /* ---------- Auth ---------- */
@@ -360,12 +361,12 @@ const screens = {
     const search = field('Search services', { type: 'search', oninput: () => { clearTimeout(timer); timer = setTimeout(() => { q = search.value; list.reload(); }, 350); } });
     return [search.el,
       load('/categories', d => chips([['', 'All'], ...d.items.map(c => [String(c.id), c.name])], category, v => { category = v; list.reload(); })),
-      chips([['', 'Any'], ['favorites', '★ Favorites'], ['refill', 'Refill'], ['cancel', 'Cancel']], '', v => { filter = v; list.reload(); }), list.el];
+      chips([['', 'Any'], ['favorites', 'Favorites'], ['refill', 'Refill'], ['cancel', 'Cancel']], '', v => { filter = v; list.reload(); }), list.el];
   }],
 
   service: ['Service', id => load('/services/' + id, (s, reload) => [
     muted(s.category), h('h2', {}, s.name),
-    action(s.favorite ? '★ Remove from favorites' : '☆ Add to favorites', async () => { await post('/favorites/' + id, { on: !s.favorite }); await reload(); }, 'secondary'),
+    action(s.favorite ? 'Remove from favorites' : 'Add to favorites', async () => { await post('/favorites/' + id, { on: !s.favorite }); await reload(); }, 'secondary'),
     card(line('Price per 1000', usd(s.price_per_1000)), line('Minimum', s.min), line('Maximum', s.max), line('Refill', s.refill ? 'Eligible' : 'Not available'), line('Cancellation', s.cancel ? 'Eligible' : 'Not available')),
     s.description && card(title('Description'), h('p', {}, s.description)),
     s.delivery_info && card(title('Delivery'), h('p', {}, s.delivery_info)),
@@ -421,7 +422,7 @@ const screens = {
   }],
 
   notifications: ['Notifications', () => {
-    const list = paged('/notifications', 'No notifications yet.', n => card(title((n.read ? '' : '● ') + n.title), h('p', {}, n.body), muted(date(n.created_at))));
+    const list = paged('/notifications', 'No notifications yet.', n => card(h('h3', {}, !n.read && h('span', { class: 'dot', role: 'img', 'aria-label': 'Unread' }), n.title), h('p', {}, n.body), muted(date(n.created_at))));
     setTimeout(() => { if (location.hash === '#notifications') post('/notifications/read').catch(() => {}); }, 1500);
     return [list.el];
   }],
@@ -455,7 +456,7 @@ const screens = {
   })],
 
   settings: ['Settings', () => [
-    card(title('App theme'), chips([['dark', 'Dark'], ['light', 'Light'], ['system', 'System default']], store.get('theme') || 'dark', v => { store.set('theme', v); applyTheme(); })),
+    card(title('App theme'), chips([['light', 'Light'], ['dark', 'Dark'], ['system', 'System default']], store.get('theme') || 'light', v => { store.set('theme', v); applyTheme(); })),
     load('/profile', (p, reload) => [
       card(title('Notifications'), muted('Promotional messages. Order and payment updates always appear in the app.'),
         action(p.notifications_enabled ? 'Turn promotions off' : 'Turn promotions on', async () => { await post('/profile', { notifications_enabled: !p.notifications_enabled }); await reload(); }, 'secondary'),
