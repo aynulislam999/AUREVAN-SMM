@@ -10,9 +10,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response
 from starlette.routing import Route
 
-from ..core import ApiError, audit, authenticate, dec, integer, notify, now, setting, text
+from ..core import ApiError, audit, authenticate, dec, integer, notify, now, rate_limit, setting, text
 from ..database import db
-from ..services import campaigns, mailer, push, wallet
+from ..services import campaigns, mailer, push, wallet, telegram
 from .admin import G, P, _admin, _id, _log, _page, _search
 from .common import read_form, reply
 from .reseller import key_hash
@@ -138,6 +138,22 @@ def download(kind):
         except ApiError as e:
             return reply({"error": {"code": e.code, "message": e.message}}, e.status)
     return endpoint
+
+
+def profile_photo(request):
+    """The signed-in customer's own Telegram photo, if their account is linked."""
+    try:
+        cfg = request.app.state.cfg
+        with db.transaction() as tx:
+            uid, _ = authenticate(tx, cfg, "user", request.headers.get("authorization"))
+            telegram_id = tx.val("SELECT telegram_id FROM telegram_links WHERE user_id=%s", uid)
+        rate_limit(f"photo:{uid}", 30, 600)
+        data = telegram.profile_photo(cfg, telegram_id) if telegram_id and telegram.configured(cfg) else None
+        if not data:
+            raise ApiError(404, "no_photo", "No photo")
+        return Response(data, media_type="image/jpeg", headers={"cache-control": "private, max-age=3600"})
+    except ApiError as e:
+        return reply({"error": {"code": e.code, "message": e.message}}, e.status)
 
 
 # ---------- resellers ----------
@@ -311,6 +327,7 @@ def campaign_failures(tx, req, aid):
 M = "resellers.manage"
 C = "campaigns.manage"
 ROUTES = [
+    Route("/api/v1/profile/photo", profile_photo),
     Route("/api/v1/tickets/{id}/attachments", upload, methods=["POST"]),
     Route("/api/v1/attachments/{id}", download("user")),
     Route("/api/v1/attachments/{id}/link", file_link), Route("/api/v1/files/{token}", signed_file),

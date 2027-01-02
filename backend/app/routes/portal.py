@@ -58,14 +58,20 @@ def overview(tx, req, uid):
 def apply(tx, req, uid):
     rate_limit(f"api-apply:{uid}", 5, 3600)
     u = tx.one("SELECT email FROM users WHERE id=%s", uid)
-    if tx.one("SELECT 1 AS x FROM resellers WHERE user_id=%s OR email=%s", uid, u["email"]):
+    mine = tx.one("SELECT id, status FROM resellers WHERE user_id=%s", uid)
+    if mine and mine["status"] == "pending":
+        # Applications made before access became instant. Suspended and rejected accounts stay blocked.
+        tx.all("UPDATE resellers SET status='active' WHERE id=%s", mine["id"])
+        audit(tx, "user", uid, "reseller.activate", mine["id"], None, req.ip)
+        return {"status": "active"}
+    if mine or tx.one("SELECT 1 AS x FROM resellers WHERE email=%s", u["email"]):
         raise ApiError(409, "exists", "An application already exists for this email. Contact support if you cannot see it.")
-    rid = tx.val("INSERT INTO resellers(name,email,website,description,user_id) VALUES (%s,%s,%s,%s,%s) RETURNING id",
+    rid = tx.val("INSERT INTO resellers(name,email,website,description,user_id,status) VALUES (%s,%s,%s,%s,%s,'active') RETURNING id",
                  text(req.body, "name", 2, 80), u["email"], text(req.body, "website", 0, 200),
                  text(req.body, "description", 0, 1000), uid)
     tx.all("INSERT INTO reseller_wallets(reseller_id) VALUES (%s)", rid)
     audit(tx, "user", uid, "reseller.apply", rid, None, req.ip)
-    return {"status": "pending"}
+    return {"status": "active"}
 
 
 def key_create(tx, req, uid):
