@@ -59,10 +59,17 @@ async function run(fn, done) {
 
 const button = (label, fn, cls) => h('button', { type: 'button', class: cls, onclick: async e => { const b = e.currentTarget; b.disabled = true; await run(fn); b.disabled = false; } }, label);
 const date = v => v ? new Date(v).toLocaleString() : '—';
-const usd = v => v == null ? '—' : '$' + Number(v).toFixed(Math.abs(v) < 1 && v != 0 ? 4 : 2);
+// Prices and charges show two decimals, and more only when the amount has a fraction of a cent.
+const usd = v => v == null || v === '' ? '—' : (Number(v) < 0 ? '-$' : '$') + Math.abs(Number(v)).toFixed(6).replace(/(\.\d\d\d*?)0+$/, '$1');
+/** Balances and totals: always two decimals, cut rather than rounded so a balance is never overstated. */
+function cash(v) {
+  if (v === null || v === undefined || v === '' || isNaN(Number(v))) return '—';
+  const n = Number(v), fixed = Math.abs(n).toFixed(6).slice(0, -4);
+  return (n < 0 && fixed !== '0.00' ? '-$' : '$') + fixed;
+}
 
 function countUp(value, money) {
-  const show = v => money ? usd(v) : String(Math.round(v)), el = h('b', {}, show(value));
+  const show = v => money ? cash(v) : String(Math.round(v)), el = h('b', {}, show(value));
   if (!value || matchMedia('(prefers-reduced-motion: reduce)').matches) return el;
   const start = performance.now();
   const step = t => { const p = Math.min(1, (t - start) / 600); el.textContent = p === 1 ? show(value) : show(value * (1 - (1 - p) ** 3)); if (p < 1) requestAnimationFrame(step); };
@@ -212,7 +219,7 @@ const pages = {
     return [holder];
   }],
 
-  customers: ['Users', 'customers.view', () => list({ path: '/customers', columns: reload => [['ID', 'id'], ['Email', 'email'], ['Name', 'name'], ['Balance', r => usd(r.balance)], ['Status', 'status'], ['Joined', r => date(r.created_at)], ['', r => button('Open', () => customerModal(r.id, reload))]] })],
+  customers: ['Users', 'customers.view', () => list({ path: '/customers', columns: reload => [['ID', 'id'], ['Email', 'email'], ['Name', 'name'], ['Balance', r => cash(r.balance)], ['Status', 'status'], ['Joined', r => date(r.created_at)], ['', r => button('Open', () => customerModal(r.id, reload))]] })],
 
   orders: ['Orders', 'orders.view', () => list({ path: '/orders', filters: [statusFilter(ORDER_STATUSES), ['problems', [['', 'All orders'], ['true', 'Failed or needs review']]]],
     columns: reload => [['ID', 'id'], ['Customer', 'email'], ['Service', 'service_name'], ['Qty', 'quantity'], ['Charge', r => usd(r.charge)], ['Status', 'status'], ['Problem', 'sync_problem'], ['Created', r => date(r.created_at)], ['', r => button('Open', () => orderModal(r.id, reload))]] })],
@@ -272,7 +279,7 @@ const pages = {
       openModal('API usage, last 30 days', table([['Reseller', 'name'], ['Calls', 'calls'], ['Errors', 'errors'], ['Last used', 'last_day']], d.items));
     })),
     ...list({ path: '/resellers', filters: [statusFilter(['pending', 'active', 'suspended', 'rejected'])],
-      columns: reload => [['ID', 'id'], ['Name', 'name'], ['Email', 'email'], ['Balance', r => usd(r.balance)], ['Status', 'status'], ['Applied', r => date(r.created_at)], ['', r => button('Open', () => resellerModal(r.id, reload))]] })]],
+      columns: reload => [['ID', 'id'], ['Name', 'name'], ['Email', 'email'], ['Balance', r => cash(r.balance)], ['Status', 'status'], ['Applied', r => date(r.created_at)], ['', r => button('Open', () => resellerModal(r.id, reload))]] })]],
 
   campaigns: ['Campaigns', 'campaigns.manage', () => {
     let reload;
@@ -379,7 +386,7 @@ async function resellerModal(id, reload) {
   const requestId = crypto.randomUUID().slice(0, 36);
   const groups = can('pricing.manage') ? (await api('/pricing/groups')).items : null;
   openModal(r.name,
-    h('p', {}, `${r.email} · ${r.status} · Balance ${usd(r.balance)}`), h('p', { class: 'muted' }, [r.website, r.description].filter(Boolean).join(' · ')),
+    h('p', {}, `${r.email} · ${r.status} · Balance ${cash(r.balance)}`), h('p', { class: 'muted' }, [r.website, r.description].filter(Boolean).join(' · ')),
     h('div', { class: 'toolbar' },
       r.status !== 'active' && button(r.status === 'suspended' ? 'Activate' : 'Approve', () => update({ status: 'active' }), 'primary'),
       r.status === 'pending' && button('Reject', () => update({ status: 'rejected' }), 'danger'),
@@ -400,10 +407,10 @@ async function resellerModal(id, reload) {
       if (!confirm(`Apply ${v.amount} USD to ${r.name}?`)) return;
       await api(`/resellers/${id}/adjust`, { ...v, request_id: requestId }); await refresh();
     }),
-    h('h3', {}, 'Ledger'), table([['Type', 'type'], ['Amount', 'amount'], ['Balance', 'balance_after'], ['Description', 'description'], ['When', x => date(x.created_at)]], r.ledger),
-    h('h3', {}, 'Orders'), table([['ID', 'id'], ['Service', 'service_name'], ['Qty', 'quantity'], ['Charge', 'charge'], ['Refunded', 'refunded'], ['Status', 'status'], ['Problem', 'sync_problem']], r.orders),
+    h('h3', {}, 'Ledger'), table([['Type', 'type'], ['Amount', x => usd(x.amount)], ['Balance', x => cash(x.balance_after)], ['Description', 'description'], ['When', x => date(x.created_at)]], r.ledger),
+    h('h3', {}, 'Orders'), table([['ID', 'id'], ['Service', 'service_name'], ['Qty', 'quantity'], ['Charge', x => usd(x.charge)], ['Refunded', x => usd(x.refunded)], ['Status', 'status'], ['Problem', 'sync_problem']], r.orders),
     h('p', { class: 'muted' }, 'Reconcile or refund reseller orders from the Orders page.'),
-    h('h3', {}, 'Deposits'), table([['ID', 'id'], ['Amount', 'pay_amount'], ['Status', 'status'], ['Hash', 'tx_hash']], r.deposits),
+    h('h3', {}, 'Deposits'), table([['ID', 'id'], ['Amount (USDT)', 'pay_amount'], ['Status', 'status'], ['Hash', 'tx_hash']], r.deposits),
     h('h3', {}, 'API usage'), table([['Day', 'day'], ['Action', 'action'], ['Calls', 'calls'], ['Errors', 'errors']], r.usage));
 }
 
@@ -421,7 +428,7 @@ async function customerModal(id, reload) {
   const update = async body => { await api('/customers/' + id, body); reload(); await customerModal(id, reload); };
   const requestId = crypto.randomUUID().slice(0, 36);
   openModal(u.email,
-    h('p', {}, `Balance ${usd(u.balance)} · ${u.status} · referral code ${u.referral_code}`),
+    h('p', {}, `Balance ${cash(u.balance)} · ${u.status} · referral code ${u.referral_code}`),
     can('customers.manage') && h('div', { class: 'toolbar' },
       button(u.status === 'active' ? 'Suspend' : u.status === 'banned' ? 'Unban' : 'Reactivate', () => update({ status: u.status === 'active' ? 'suspended' : 'active' }), 'danger'),
       u.status !== 'banned' && button('Ban', async () => { if (confirm(`Ban ${u.email}? They cannot sign in or use the API.`)) await update({ status: 'banned' }); }, 'danger'),
@@ -435,9 +442,9 @@ async function customerModal(id, reload) {
     can('customers.manage') && form([['name', 'Name', 'text', u.name]], 'Save name', update),
     h('p', {}, 'API access: ', u.api_access ? `reseller #${u.api_access.id} (${u.api_access.status})` : 'none'),
     can('pricing.manage') && await userPricing(id),
-    h('h3', {}, 'Ledger'), table([['Type', 'type'], ['Amount', 'amount'], ['Balance', 'balance_after'], ['Description', 'description'], ['Admin', 'admin_id'], ['When', r => date(r.created_at)]], u.ledger),
-    h('h3', {}, 'Orders'), table([['ID', 'id'], ['Service', 'service_name'], ['Charge', 'charge'], ['Status', 'status']], u.orders),
-    h('h3', {}, 'Deposits'), table([['ID', 'id'], ['Amount', 'pay_amount'], ['Status', 'status'], ['Hash', 'tx_hash']], u.deposits),
+    h('h3', {}, 'Ledger'), table([['Type', 'type'], ['Amount', x => usd(x.amount)], ['Balance', x => cash(x.balance_after)], ['Description', 'description'], ['Admin', 'admin_id'], ['When', r => date(r.created_at)]], u.ledger),
+    h('h3', {}, 'Orders'), table([['ID', 'id'], ['Service', 'service_name'], ['Charge', x => usd(x.charge)], ['Status', 'status']], u.orders),
+    h('h3', {}, 'Deposits'), table([['ID', 'id'], ['Amount (USDT)', 'pay_amount'], ['Status', 'status'], ['Hash', 'tx_hash']], u.deposits),
     h('h3', {}, 'Referred customers'), table([['Email', 'email'], ['Flag', 'flag'], ['Blocked', r => r.blocked ? 'Yes' : 'No']], u.referred),
     h('h3', {}, 'Sign-in history'), table([['Result', r => r.ok ? 'Signed in' : 'Failed'], ['Method', 'method'], ['IP', 'ip'], ['Device', 'agent'], ['When', r => date(r.created_at)]], u.logins),
     h('h3', {}, 'Activity'), table([['Action', 'action'], ['Target', 'target'], ['IP', 'ip'], ['When', r => date(r.created_at)]], u.activity));
