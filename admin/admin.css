@@ -102,3 +102,5 @@ button.primary,button.primary:hover{background:var(--btn);color:var(--on-btn)}
 nav a{font-weight:600;border-radius:12px}nav a.active{background:var(--btn);color:var(--on-btn);font-weight:800}
 .stats .card{background:var(--tint);border-color:transparent}.stat b{font-weight:800;font-size:28px}
 .table{border-radius:18px}
+
+.tag-good{color:#16803c}.tag-bad{color:#c0263f}

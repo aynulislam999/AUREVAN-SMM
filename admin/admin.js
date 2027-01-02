@@ -185,6 +185,7 @@ const ICONS = {
   deposits: 'M12 3v12M7 10l5 5 5-5M4 20h16', promos: 'M3 11V4h7l11 11-7 7zM7.500 8h.01', referrals: 'M12 7v14M4 11h16v10H4zM3 7h18v4H3zM12 7S8 1 7 4s5 3 5 3zm0 0s4-6 5-3-5 3-5 3z',
   loyalty: 'M12 3l2.800 5.700 6.200.900-4.500 4.400 1.100 6.200L12 17.300l-5.600 2.900 1.100-6.200L3 9.600l6.200-.900z', tickets: 'M4 5h16v11H9l-5 4z',
   notifications: 'M6 16V11a6 6 0 1112 0v5l2 2H4zM10 21h4', resellers: 'M8 9l-5 3 5 3M16 9l5 3-5 3M14 5l-4 14', campaigns: 'M3 10v4h4l9 5V5l-9 5zM19 9v6',
+  forcejoin: 'M9 11a3 3 0 100-6 3 3 0 000 6zM3 20a6 6 0 0112 0M18 8v6M15 11h6', logos: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01',
   integration: 'M9 3v5M15 3v5M6 8h12v3a6 6 0 01-12 0zM12 17v4', settings: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6',
   pricing: 'M12 3v18M16 7c-1-2-8-2.500-8 1.500s9 2.500 9 7-8 4-9 1.500', apilogs: 'M4 5h16v14H4zM7 9l3 3-3 3M12 15h5', docs: 'M5 4h11l3 3v13H5zM9 10h6M9 14h6', reports: 'M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3', health: 'M3 12h4l2-6 4 12 2-6h6',
   admins: 'M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6z', logs: 'M6 3h9l4 4v14H6zM9 12h7M9 16h7', account: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0',
@@ -250,11 +251,31 @@ const pages = {
         openModal(r.code + ' redemptions', table([['Customer', 'email'], ['Order', 'order_id'], ['Discount', x => usd(x.discount)], ['Released', x => x.released ? 'Yes' : 'No'], ['When', x => date(x.created_at)]], d.items));
       }))]] })],
 
+  forcejoin: ['Force Join', 'settings.manage', async () => {
+    const { items } = await api('/force-join');
+    return [h('div', { class: 'card' }, h('h3', {}, 'Add a channel or group'),
+      h('p', { class: 'muted' }, 'First make your bot an administrator there. Telegram accounts must join every active chat; email accounts are never asked.'),
+      form([['chat', '@username or -100… ID'], ['url', 'Invite link (only needed for private chats)']], 'Add', async v => { await api('/force-join', v); render(); })),
+    table([['Title', 'title'], ['Chat', 'chat'], ['Link', 'url'], ['State', r => r.active ? 'Active' : 'Off'],
+      ['', r => h('div', { class: 'toolbar' }, button(r.active ? 'Turn off' : 'Turn on', async () => { await api('/force-join/' + r.id, { active: !r.active }); render(); }),
+        button('Remove', async () => { if (confirm(`Remove ${r.title}?`)) { await api('/force-join/' + r.id, { remove: true }); render(); } }, 'danger'))]], items)];
+  }],
+
+  logos: ['Platform Logos', 'services.manage', async () => {
+    const { items } = await api('/logos');
+    return [h('p', { class: 'muted' }, 'These are the buttons on the New order screen. Upload the official logo for each platform you sell; without one a simple icon is shown.'),
+      table([['Platform', 'name'], ['Logo', r => r.logo ? h('img', { src: r.logo, alt: r.name, width: '40', height: '40' }) : 'Default icon'],
+        ['', r => h('div', { class: 'toolbar' }, h('input', { type: 'file', accept: 'image/png,image/webp,image/jpeg', 'aria-label': 'Logo for ' + r.name, onchange: async e => {
+          const file = e.target.files[0];
+          if (file) await run(async () => { await api('/logos', { key: r.key, data: await shrink(file) }); render(); }, 'Logo saved');
+        } }), r.logo && button('Remove', async () => { await api('/logos', { key: r.key, data: '' }); render(); }, 'danger'))]], items)];
+  }],
+
   referrals: ['Referrals', 'referrals.manage', async () => {
     const { stats } = await api('/referrals');
     return [h('div', { class: 'stats' }, Object.entries(stats).map(([k, v]) => h('div', { class: 'card stat' }, h('span', { class: 'muted' }, k), h('b', {}, v)))),
       h('p', { class: 'muted' }, 'Reward amount, eligibility and limits are under Settings.'),
-      ...list({ path: '/referrals', search: false, columns: reload => [['Referrer', 'referrer'], ['Invited', 'referee'], ['Flag', 'flag'], ['Reward', r => usd(r.amount)], ['Joined', r => date(r.created_at)],
+      ...list({ path: '/referrals', search: false, columns: reload => [['Referrer', 'referrer'], ['Invited', r => h('div', {}, r.name || r.referee, r.name && h('small', { class: 'muted block' }, r.referee))], ['Label', r => referralTag(r.tag)], ['Flag', 'flag'], ['Reward', r => usd(r.amount)], ['Joined', r => date(r.created_at)],
         ['', r => button(r.blocked ? 'Unblock' : 'Block rewards', async () => { await api('/referrals/' + r.referee_id, { blocked: !r.blocked }); reload(); })]] })];
   }],
 
@@ -314,7 +335,8 @@ const pages = {
         form([['enabled', 'Maintenance enabled', 'checkbox', s.maintenance], ['message', 'Message shown to customers', 'text', s.maintenance_message]], 'Apply', async v => { await api('/maintenance', v); render(); })),
       paymentCard(p, card),
       card('Currency and deposits', h('p', { class: 'muted' }, 'Selling prices are managed under Pricing Management.'), save([['cost_to_usd_rate', 'Cost currency → USD rate (if not USD)', 'text', s.cost_to_usd_rate], ['min_deposit', 'Minimum deposit USD', 'text', s.min_deposit], ['max_deposit', 'Maximum deposit USD', 'text', s.max_deposit]])),
-      card('Referral rules', save([['referral_enabled', 'Enabled', 'checkbox', s.referral_enabled], ['referral_reward', 'Reward USD', 'text', s.referral_reward], ['referral_min_order', 'Minimum completed order USD', 'text', s.referral_min_order], ['referral_max_rewards', 'Maximum rewards per referrer', 'number', s.referral_max_rewards]])),
+      card('Order rules and bot welcome', save([['order_rules', 'Rules shown under Confirm order (one per line)', 'textarea', s.order_rules], ['bot_welcome', 'Bot welcome message', 'textarea', s.bot_welcome]])),
+      card('Referral rules', h('p', { class: 'muted' }, 'Percent above 0: the inviter earns that share of every completed purchase by a friend. Percent 0: one fixed reward per friend.'), save([['referral_enabled', 'Enabled', 'checkbox', s.referral_enabled], ['referral_percent', 'Percent of friend’s spending', 'text', s.referral_percent], ['referral_reward', 'Reward USD', 'text', s.referral_reward], ['referral_min_order', 'Minimum completed order USD', 'text', s.referral_min_order], ['referral_max_rewards', 'Maximum rewards per referrer', 'number', s.referral_max_rewards]])),
       card('Loyalty rules', save([['loyalty_enabled', 'Enabled', 'checkbox', s.loyalty_enabled], ['loyalty_points_per_usd', 'Points earned per USD', 'text', s.loyalty_points_per_usd], ['loyalty_points_per_usd_redeem', 'Points that equal $1', 'number', s.loyalty_points_per_usd_redeem], ['loyalty_min_redeem', 'Minimum redemption', 'number', s.loyalty_min_redeem], ['loyalty_daily_redeem_limit', 'Daily redemption limit', 'number', s.loyalty_daily_redeem_limit], ['loyalty_expiry_days', 'Expiry days (0 = never)', 'number', s.loyalty_expiry_days]]),
         h('p', { class: 'muted' }, 'Tiers: one per line as Name:lifetime points'),
         form([['tiers', 'Tiers', 'textarea', s.loyalty_tiers.map(t => `${t.name}:${t.min_points}`).join('\n')]], 'Save tiers', v => api('/settings', { loyalty_tiers: v.tiers.split('\n').filter(Boolean).map(l => { const [name, min] = l.split(':'); return { name, min_points: (min || '').trim() }; }) }))),
@@ -423,6 +445,8 @@ async function download(id, name) {
 
 const can = p => !p || me.permissions.includes(p);
 
+const referralTag = tag => h('b', { class: tag === 'unique' ? 'tag-good' : 'tag-bad' }, { same_device: 'Same Device', same_ip: 'Same IP', same_email: 'Same Email', unique: 'Unique' }[tag] || tag);
+
 async function customerModal(id, reload) {
   const u = await api('/customers/' + id);
   const update = async body => { await api('/customers/' + id, body); reload(); await customerModal(id, reload); };
@@ -445,7 +469,7 @@ async function customerModal(id, reload) {
     h('h3', {}, 'Ledger'), table([['Type', 'type'], ['Amount', x => usd(x.amount)], ['Balance', x => cash(x.balance_after)], ['Description', 'description'], ['Admin', 'admin_id'], ['When', r => date(r.created_at)]], u.ledger),
     h('h3', {}, 'Orders'), table([['ID', 'id'], ['Service', 'service_name'], ['Charge', x => usd(x.charge)], ['Status', 'status']], u.orders),
     h('h3', {}, 'Deposits'), table([['ID', 'id'], ['Amount (USDT)', 'pay_amount'], ['Status', 'status'], ['Hash', 'tx_hash']], u.deposits),
-    h('h3', {}, 'Referred customers'), table([['Email', 'email'], ['Flag', 'flag'], ['Blocked', r => r.blocked ? 'Yes' : 'No']], u.referred),
+    h('h3', {}, 'Referred customers'), table([['Email', 'email'], ['Name', 'name'], ['Label', r => referralTag(r.tag)], ['Flag', 'flag'], ['Blocked', r => r.blocked ? 'Yes' : 'No']], u.referred),
     h('h3', {}, 'Sign-in history'), table([['Result', r => r.ok ? 'Signed in' : 'Failed'], ['Method', 'method'], ['IP', 'ip'], ['Device', 'agent'], ['When', r => date(r.created_at)]], u.logins),
     h('h3', {}, 'Activity'), table([['Action', 'action'], ['Target', 'target'], ['IP', 'ip'], ['When', r => date(r.created_at)]], u.activity));
   anyStep();
@@ -659,9 +683,18 @@ async function priceHistory() {
   return list({ path: '/pricing/history', search: false, columns: () => [['When', r => date(r.created_at)], ['Scope', 'scope'], ['Customer/Group', 'subject_id'], ['Service', r => r.display_name || r.service_id], ['Old', r => usd(r.old_price)], ['New', r => usd(r.new_price)], ['Admin', 'admin']] });
 }
 
+/** Resizes an image in the browser so the stored logo stays small. */
+async function shrink(file, size = 96) {
+  const image = await createImageBitmap(file), canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const scale = Math.min(size / image.width, size / image.height), w = image.width * scale, h2 = image.height * scale;
+  canvas.getContext('2d').drawImage(image, (size - w) / 2, (size - h2) / 2, w, h2);
+  return canvas.toDataURL('image/png');
+}
+
 /* Sidebar sections; a page appears only if the admin's role allows it. */
-const SECTIONS = [['Overview', ['dashboard', 'customers', 'orders']], ['Commerce', ['services', 'integration', 'pricing', 'deposits', 'promos']],
-  ['Reseller', ['resellers', 'apilogs', 'apidocs']], ['Management', ['referrals', 'loyalty', 'tickets', 'notifications', 'campaigns', 'reports']],
+const SECTIONS = [['Overview', ['dashboard', 'customers', 'orders']], ['Commerce', ['services', 'logos', 'integration', 'pricing', 'deposits', 'promos']],
+  ['Reseller', ['resellers', 'apilogs', 'apidocs']], ['Management', ['forcejoin', 'referrals', 'loyalty', 'tickets', 'notifications', 'campaigns', 'reports']],
   ['System', ['settings', 'admins', 'logs', 'health', 'account']]];
 
 async function render() {
