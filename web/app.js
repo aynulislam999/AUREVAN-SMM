@@ -267,7 +267,7 @@ function applyTheme() {
 
 /* ---------- Auth ---------- */
 let authMode = 'login', authNote = '', authEmail = '';
-// Set when the Mini App could not sign in by itself: 'new' (no account yet) or 'otp'.
+// Set to 'otp' when Telegram sign-in also needs the customer's second step.
 let telegramState = '';
 const refCode = (new URLSearchParams(location.search).get('ref') || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 20);
 if (refCode) authMode = 'register';
@@ -284,6 +284,14 @@ async function signedIn(tokens) {
   authNote = '';
   location.hash = '#home';
   render();
+}
+
+/** Telegram's signed identity is the login; a first visit creates the account behind the scenes. */
+async function telegramSignIn(otp, referral) {
+  try { return await post('/auth/telegram', { init_data: tg.initData, otp }); } catch (e) {
+    if (e.code !== 'not_linked') throw e;
+    return post('/auth/telegram/register', { init_data: tg.initData, referral_code: referral || refCode });
+  }
 }
 
 function authScreen() {
@@ -323,9 +331,11 @@ function authScreen() {
   }
 
   const button = action(submitLabel, submit);
-  const telegramButton = tg && telegramState && (telegramState === 'new'
-    ? action('Create my account with Telegram', async () => { await signedIn(await post('/auth/telegram/register', { init_data: tg.initData, referral_code: referral.value || refCode })); }, 'secondary')
-    : action('Sign in with Telegram', async () => { await signedIn(await post('/auth/telegram', { init_data: tg.initData, otp: otp.value })); }, 'secondary'));
+  const telegramButton = tg && config.telegram_enabled && action('Continue with Telegram', async () => {
+    try { await signedIn(await telegramSignIn(otp.value, referral.value)); } catch (e) { askOtp(e); }
+  }, 'secondary');
+  const link = (label, mode, cls = '') => h('button', { type: 'button', class: 'textlink ' + cls, onclick: () => switchAuth(mode) }, label);
+  const under = (question, label, mode) => h('p', { class: 'authswitch' }, question, ' ', link(label, mode));
   const form = h('form', { class: 'auth', onsubmit: e => { e.preventDefault(); button.querySelector('button').click(); } },
     h('img', { src: 'aurevan-logo.png', alt: 'AUREVAN SMM', class: 'logo mid' }),
     h('h2', {}, heading),
@@ -333,16 +343,16 @@ function authScreen() {
     authMode === 'register' && name.el,
     email.el,
     ['reset', 'verify'].includes(authMode) && code.el,
+    authMode === 'login' && link('Forgot password?', 'forgot', 'forgot'),
     ['login', 'register', 'reset'].includes(authMode) && password.el,
     authMode === 'login' && otp.el,
     authMode === 'register' && referral.el,
     button,
     h('input', { type: 'submit', hidden: true }),
     ['login', 'register'].includes(authMode) && telegramButton,
-    authMode === 'login'
-      ? [h('button', { type: 'button', class: 'secondary', onclick: () => switchAuth('forgot') }, 'Forgot password?'),
-         h('button', { type: 'button', class: 'secondary', onclick: () => switchAuth('register') }, 'Create an account')]
-      : h('button', { type: 'button', class: 'secondary', onclick: () => switchAuth('login') }, 'Back to sign in'));
+    authMode === 'login' ? under('Don\'t have an account?', 'Create account', 'register')
+      : authMode === 'register' ? under('Already have an account?', 'Sign in', 'login')
+        : under('', 'Back to sign in', 'login'));
   return form;
 }
 
@@ -794,9 +804,8 @@ async function boot() {
   $('#dialog').addEventListener('cancel', e => { e.preventDefault(); if (!$('#dialog button:disabled')) closeDialog(); });
   await Promise.all([loadConfig(), new Promise(r => setTimeout(r, 900))]);
   if (tg && config.telegram_enabled && !store.get('refresh') && !store.get('signedOut')) {
-    try { setSession(await post('/auth/telegram', { init_data: tg.initData })); store.set('onboarded', '1'); } catch (e) {
-      if (e.code === 'not_linked') { telegramState = 'new'; authNote = 'New here? Create an account with one tap. Already registered? Sign in, then link Telegram.'; }
-      else if (e.code === 'otp_required') { telegramState = 'otp'; authNote = e.message; }
+    try { setSession(await telegramSignIn()); store.set('onboarded', '1'); } catch (e) {
+      if (e.code === 'otp_required') { telegramState = 'otp'; authNote = e.message; }
       else authNote = 'Telegram sign-in did not work: ' + e.message;
     }
   }

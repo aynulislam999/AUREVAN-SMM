@@ -54,23 +54,37 @@ Object.assign(screens, {
   ])],
 
   profile: ['Profile', () => load('/profile', (p, reload) => {
-    const name = field('Display name', { value: p.name, maxlength: 80 });
-    const current = field('Current password', { type: 'password', autocomplete: 'current-password' }), next = field('New password', { type: 'password', autocomplete: 'new-password' });
-    const done = h('p', { class: 'note', hidden: true }, 'Password changed.');
-    return [
-      h('div', { class: 'card hero profile' }, avatar(p),
-        h('h2', {}, p.name || 'Your account'), muted(p.email || 'Signed in with Telegram'),
-        h('div', { class: 'chips' }, yesNo(p.totp_enabled), p.telegram_linked ? h('span', { class: 'badge' }, 'Telegram linked') : null),
-        muted('Member since ' + date(p.created_at))),
-      !p.password_set && credentialsCard(reload),
-      h('div', { class: 'quick' }, [['wallet', 'Wallet', 'wallet'], ['security', 'Security', 'shield'], ['referrals', 'Referrals', 'gift'], ['rewards', 'Rewards', 'star'],
-        ['support', 'Support', 'help'], ['notifications', 'Alerts', 'bell'], ['api', 'API', 'code'], ['settings', 'Settings', 'cog']].map(([to, t, i]) => h('a', { href: '#' + to }, icon(i), t))),
-      card(title('Account details'), name.el, action('Save name', async () => { await post('/profile', { name: name.value }); await reload(); }),
-        line('Referral code', p.referral_code), copyButton('Copy referral code', p.referral_code)),
-      p.password_set && card(title('Change password'), current.el, next.el, action('Change password', async () => {
+    const saved = async () => { closeDialog(); await reload(); };
+    const popup = (heading, ...content) => dialog(h('div', { class: 'sheethead' }, h('h3', {}, heading), h('button', { type: 'button', class: 'secondary', onclick: closeDialog }, 'Close')), ...content);
+    const details = () => {
+      const name = field('Display name', { value: p.name, maxlength: 80 });
+      popup('Account details', name.el, action('Save name', async () => { await post('/profile', { name: name.value }); await saved(); }),
+        p.email && line('Email', p.email), line('Referral code', p.referral_code), copyButton('Copy referral code', p.referral_code));
+    };
+    const password = () => {
+      const current = field('Current password', { type: 'password', autocomplete: 'current-password' }), next = field('New password', { type: 'password', autocomplete: 'new-password' });
+      const done = h('p', { class: 'note', hidden: true }, 'Password changed.');
+      popup('Change password', current.el, next.el, action('Change password', async () => {
         await post('/profile/password', { current_password: current.input.value, new_password: next.input.value });
         current.value = ''; next.value = ''; done.hidden = false;
-      }), done),
+      }), done);
+    };
+    const telegram = () => popup('Telegram', line('Name', p.name || '—'), line('Username', p.telegram.username ? '@' + p.telegram.username : 'Not set'), line('Telegram ID', p.telegram.id));
+    const option = (label, name, onclick) => h('button', { type: 'button', class: 'option', onclick }, icon(name), h('span', {}, label));
+    const handle = p.telegram?.username ? '@' + p.telegram.username : '';
+    return [
+      h('div', { class: 'card hero profile' }, avatar(p),
+        h('h2', {}, p.name || 'Your account'), muted(p.email || handle || 'Signed in with Telegram'),
+        p.telegram && muted((p.email && handle ? handle + ' · ' : '') + 'Telegram ID ' + p.telegram.id),
+        h('div', { class: 'chips' }, yesNo(p.totp_enabled), p.telegram_linked ? h('span', { class: 'badge' }, 'Telegram linked') : null),
+        muted('Member since ' + date(p.created_at))),
+      h('div', { class: 'quick' }, [['wallet', 'Wallet', 'wallet'], ['security', 'Security', 'shield'], ['referrals', 'Referrals', 'gift'], ['rewards', 'Rewards', 'star'],
+        ['support', 'Support', 'help'], ['notifications', 'Alerts', 'bell'], ['api', 'API', 'code'], ['settings', 'Settings', 'cog']].map(([to, t, i]) => h('a', { href: '#' + to }, icon(i), t))),
+      h('div', { class: 'menu' },
+        option('Account details', 'user', details),
+        p.password_set ? option('Change password', 'shield', password) : option('Add email and password', 'shield', () => popup('Email and password', credentialsCard(saved))),
+        p.telegram && option('Telegram details', 'user', telegram),
+        !p.password_set && tg && option('I already have an account', 'swap', signOut)),
       menu([['transactions', 'Transaction history', 'swap'], ['help', 'Help center', 'help']]),
       action('Sign out', signOut, 'secondary')];
   })],
